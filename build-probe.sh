@@ -185,7 +185,8 @@ static INLINE uint32_t dsp_read_counter_nz(uint32_t rate)
 
 #define READ_COUNTER(rate) dsp_read_counter_nz((uint32_t)(rate))
 
-int snes_fast_dsp = 0;"""
+/* 0 = Fast (16k mono, linear, no echo), 1 = Accurate (16k mono, gauss+echo), 2 = Accurate (32k mono, gauss+echo) */
+int snes_dsp_mode = 0;"""
 text = replace_once(text, old_counter, new_counter)
 
 # Accurate mode: skip interpolation when voice envelope is zero.
@@ -230,12 +231,90 @@ old_dsp_run = """static void dsp_run( int32_t clocks_remain )
    phase = dsp_m.phase;
    dsp_m.phase = (phase + clocks_remain) & 31;"""
 
-new_dsp_run = """static void dsp_run_fast_pair(void)
+new_dsp_run = """static INLINE int32_t dsp_echo_mono_step(int32_t echo_m, int32_t step_bytes)
+{
+   int32_t echo_in = 0;
+   uint32_t ptr;
+   int32_t s;
+
+   if (++dsp_m.echo_hist_pos >= &dsp_m.echo_hist[ECHO_HIST_SIZE])
+      dsp_m.echo_hist_pos = dsp_m.echo_hist;
+
+   ptr = ((uint32_t)dsp_m.t_esa * 0x100u + (uint32_t)dsp_m.echo_offset) & 0xFFFFu;
+   if (ptr >= 0xffc0u && dsp_m.rom_enabled)
+      s = (GET_LE16SA(&dsp_m.hi_ram[ptr - 0xffc0u]) + GET_LE16SA(&dsp_m.hi_ram[ptr + 2u - 0xffc0u])) >> 2;
+   else
+      s = (GET_LE16SA(&dsp_m.ram[ptr]) + GET_LE16SA(&dsp_m.ram[(ptr + 2u) & 0xFFFFu])) >> 2;
+
+   dsp_m.echo_hist_pos[0][0] = dsp_m.echo_hist_pos[8][0] = s;
+
+   echo_in  = (dsp_m.echo_hist_pos[1][0] * (int8_t)dsp_m.regs[R_FIR + 0x00]) >> 6;
+   echo_in += (dsp_m.echo_hist_pos[2][0] * (int8_t)dsp_m.regs[R_FIR + 0x10]) >> 6;
+   echo_in += (dsp_m.echo_hist_pos[3][0] * (int8_t)dsp_m.regs[R_FIR + 0x20]) >> 6;
+   echo_in += (dsp_m.echo_hist_pos[4][0] * (int8_t)dsp_m.regs[R_FIR + 0x30]) >> 6;
+   echo_in += (dsp_m.echo_hist_pos[5][0] * (int8_t)dsp_m.regs[R_FIR + 0x40]) >> 6;
+   echo_in += (dsp_m.echo_hist_pos[6][0] * (int8_t)dsp_m.regs[R_FIR + 0x50]) >> 6;
+   echo_in += (dsp_m.echo_hist_pos[7][0] * (int8_t)dsp_m.regs[R_FIR + 0x60]) >> 6;
+   echo_in  = (int16_t)echo_in;
+   echo_in += (int16_t)((dsp_m.echo_hist_pos[8][0] * (int8_t)dsp_m.regs[R_FIR + 0x70]) >> 6);
+   CLAMP16(echo_in);
+   echo_in &= ~1;
+
+   {
+      int32_t fb = echo_m + (int16_t)((echo_in * (int8_t)dsp_m.regs[R_EFB]) >> 7);
+      CLAMP16(fb);
+      fb &= ~1;
+      if (!(dsp_m.regs[R_FLG] & 0x20))
+      {
+         SET_LE16A(&dsp_m.ram[ptr], fb);
+         SET_LE16A(&dsp_m.ram[(ptr + 2u) & 0xFFFFu], fb);
+         if (ptr >= 0xffc0u)
+         {
+            SET_LE16A(&dsp_m.hi_ram[ptr - 0xffc0u], fb);
+            SET_LE16A(&dsp_m.hi_ram[ptr + 2u - 0xffc0u], fb);
+            if (dsp_m.rom_enabled)
+            {
+               SET_LE16A(&dsp_m.ram[ptr], GET_LE16A(&dsp_m.rom[ptr - 0xffc0u]));
+               SET_LE16A(&dsp_m.ram[(ptr + 2u) & 0xFFFFu], GET_LE16A(&dsp_m.rom[ptr + 2u - 0xffc0u]));
+            }
+         }
+         if (step_bytes == 8)
+         {
+            uint32_t ptr2 = (ptr + 4u) & 0xFFFFu;
+            SET_LE16A(&dsp_m.ram[ptr2], fb);
+            SET_LE16A(&dsp_m.ram[(ptr2 + 2u) & 0xFFFFu], fb);
+            if (ptr2 >= 0xffc0u)
+            {
+               SET_LE16A(&dsp_m.hi_ram[ptr2 - 0xffc0u], fb);
+               SET_LE16A(&dsp_m.hi_ram[ptr2 + 2u - 0xffc0u], fb);
+               if (dsp_m.rom_enabled)
+               {
+                  SET_LE16A(&dsp_m.ram[ptr2], GET_LE16A(&dsp_m.rom[ptr2 - 0xffc0u]));
+                  SET_LE16A(&dsp_m.ram[(ptr2 + 2u) & 0xFFFFu], GET_LE16A(&dsp_m.rom[ptr2 + 2u - 0xffc0u]));
+               }
+            }
+         }
+      }
+   }
+
+   dsp_m.t_esa = dsp_m.regs[R_ESA];
+   if (!dsp_m.echo_offset)
+      dsp_m.echo_length = (dsp_m.regs[R_EDL] & 0x0F) * 0x800;
+   dsp_m.echo_offset += step_bytes;
+   if (dsp_m.echo_offset >= dsp_m.echo_length)
+      dsp_m.echo_offset = 0;
+
+   return echo_in;
+}
+
+static void dsp_run_mono_16k_pair(int use_accurate)
 {
    int32_t main_m = 0;
+   int32_t echo_m = 0;
    int32_t prev_out = 0;
    int32_t i;
    int16_t *out;
+   int echo_active = use_accurate && ((dsp_m.regs[R_EVOLL] | dsp_m.regs[R_EVOLR]) != 0 || !(dsp_m.regs[R_FLG] & 0x20));
 
    dsp_m.t_pmon = dsp_m.regs[R_PMON] & 0xFE;
    dsp_m.t_non  = dsp_m.regs[R_NON];
@@ -283,7 +362,6 @@ new_dsp_run = """static void dsp_run_fast_pair(void)
          if ( v->kon_delay <= 2 )
          {
             v->kon_delay = 0;
-            /* Pre-decode first BRR chunk so buffer is ready */
             dsp_m.t_brr_header = dsp_m.ram[v->brr_addr];
             dsp_m.t_brr_byte   = dsp_m.ram[(v->brr_addr + v->brr_offset) & 0xFFFF];
             dsp_decode_brr( v );
@@ -321,6 +399,10 @@ new_dsp_run = """static void dsp_run_fast_pair(void)
             {
                output = (int16_t)(dsp_m.noise * 2);
             }
+            else if ( use_accurate )
+            {
+               output = dsp_interpolate( v );
+            }
             else
             {
                int32_t *in = &v->buf[(v->interp_pos >> 12) + v->buf_pos];
@@ -331,7 +413,10 @@ new_dsp_run = """static void dsp_run_fast_pair(void)
             prev_out = vout;
             {
                int32_t vol = (int8_t)vr[V_VOLL] + (int8_t)vr[V_VOLR];
-               main_m += (vout * vol) >> 8;
+               int32_t amp = (vout * vol) >> 8;
+               main_m += amp;
+               if ( echo_active && (dsp_m.t_eon & vbit) )
+                  echo_m += amp;
             }
          }
          else
@@ -343,7 +428,6 @@ new_dsp_run = """static void dsp_run_fast_pair(void)
          vr[V_OUTX] = (uint8_t)(vout >> 8);
          vr[V_ENVX] = (uint8_t)(v->env >> 4);
 
-         /* Advance pitch by 2 samples (16 kHz -> 32 kHz equivalent) */
          step = pitch << 1;
          if ( step > 0x7FFF ) step = 0x7FFF;
          v->interp_pos += step;
@@ -391,7 +475,6 @@ new_dsp_run = """static void dsp_run_fast_pair(void)
       }
    }
 
-   /* Second counter tick + second envelope step for active ADSR/GAIN voices */
    RUN_COUNTERS();
    if ( !READ_COUNTER( dsp_m.regs[R_FLG] & 0x1F ) )
    {
@@ -412,11 +495,195 @@ new_dsp_run = """static void dsp_run_fast_pair(void)
    {
       int32_t mvol = (int8_t)dsp_m.regs[R_MVOLL] + (int8_t)dsp_m.regs[R_MVOLR];
       int32_t sample = (main_m * mvol) >> 8;
+      if ( echo_active )
+      {
+         int32_t evol = (int8_t)dsp_m.regs[R_EVOLL] + (int8_t)dsp_m.regs[R_EVOLR];
+         int32_t echo_in;
+         CLAMP16( echo_m );
+         echo_in = dsp_echo_mono_step( echo_m, 8 );
+         sample += (echo_in * evol) >> 8;
+      }
       CLAMP16( sample );
       if ( dsp_m.regs[R_FLG] & 0x40 )
          sample = 0;
       out = dsp_m.out;
       WRITE_SAMPLES( sample, sample, out );
+      WRITE_SAMPLES( sample, sample, out );
+      dsp_m.out = out;
+   }
+}
+
+static void dsp_run_mono_32k_sample(void)
+{
+   int32_t main_m = 0;
+   int32_t echo_m = 0;
+   int32_t prev_out = 0;
+   int32_t i;
+   int16_t *out;
+   int echo_active = ((dsp_m.regs[R_EVOLL] | dsp_m.regs[R_EVOLR]) != 0 || !(dsp_m.regs[R_FLG] & 0x20));
+
+   dsp_m.t_pmon = dsp_m.regs[R_PMON] & 0xFE;
+   dsp_m.t_non  = dsp_m.regs[R_NON];
+   dsp_m.t_eon  = dsp_m.regs[R_EON];
+   dsp_m.t_dir  = dsp_m.regs[R_DIR];
+   if ( (dsp_m.every_other_sample ^= 1) != 0 )
+   {
+      dsp_m.new_kon &= ~dsp_m.kon;
+      dsp_m.kon    = dsp_m.new_kon;
+      dsp_m.t_koff = dsp_m.regs[R_KOFF];
+   }
+
+   RUN_COUNTERS();
+   if ( !READ_COUNTER( dsp_m.regs[R_FLG] & 0x1F ) )
+   {
+      int32_t feedback = (dsp_m.noise << 13) ^ (dsp_m.noise << 14);
+      dsp_m.noise = (feedback & 0x4000) ^ (dsp_m.noise >> 1);
+   }
+
+   for ( i = 0; i < VOICE_COUNT; ++i )
+   {
+      dsp_voice_t *v = &dsp_m.voices[i];
+      uint8_t *vr = v->regs;
+      int32_t vbit = v->vbit;
+
+      if ( dsp_m.every_other_sample )
+      {
+         if ( dsp_m.t_koff & vbit )
+            v->env_mode = ENV_RELEASE;
+         if ( dsp_m.kon & vbit )
+         {
+            v->kon_delay = 5;
+            v->env_mode  = ENV_ATTACK;
+         }
+      }
+
+      if ( v->kon_delay )
+      {
+         if ( v->kon_delay == 5 )
+         {
+            uint32_t dir_addr = (uint32_t)dsp_m.t_dir * 0x100u + (uint32_t)vr[V_SRCN] * 4u;
+            v->brr_addr   = GET_LE16( &dsp_m.ram[dir_addr & 0xFFFFu] );
+            v->brr_offset = 1;
+            v->buf_pos    = 0;
+            dsp_m.regs[R_ENDX] &= ~vbit;
+         }
+         v->env        = 0;
+         v->hidden_env = 0;
+         v->interp_pos = 0;
+         if ( --v->kon_delay & 3 )
+         {
+            dsp_m.t_brr_header = dsp_m.ram[v->brr_addr];
+            dsp_m.t_brr_byte   = dsp_m.ram[(v->brr_addr + v->brr_offset) & 0xFFFF];
+            dsp_decode_brr( v );
+            if ( (v->brr_offset += 2) >= BRR_BLOCK_SIZE )
+               v->brr_offset = 1;
+         }
+         vr[V_OUTX] = 0;
+         vr[V_ENVX] = 0;
+         prev_out   = 0;
+         continue;
+      }
+
+      if ( v->env == 0 && v->env_mode == ENV_RELEASE )
+      {
+         vr[V_OUTX] = 0;
+         vr[V_ENVX] = 0;
+         prev_out   = 0;
+         continue;
+      }
+
+      {
+         int32_t pitch = vr[V_PITCHL] | ((vr[V_PITCHH] & 0x3F) << 8);
+         int32_t output, vout;
+
+         if ( dsp_m.t_pmon & vbit )
+            pitch += ((prev_out >> 5) * pitch) >> 10;
+
+         if ( v->env )
+         {
+            if ( dsp_m.t_non & vbit )
+               output = (int16_t)(dsp_m.noise * 2);
+            else
+               output = dsp_interpolate( v );
+            vout = (output * v->env) >> 11 & ~1;
+            prev_out = vout;
+            {
+               int32_t vol = (int8_t)vr[V_VOLL] + (int8_t)vr[V_VOLR];
+               int32_t amp = (vout * vol) >> 8;
+               main_m += amp;
+               if ( echo_active && (dsp_m.t_eon & vbit) )
+                  echo_m += amp;
+            }
+         }
+         else
+         {
+            vout = 0;
+            prev_out = 0;
+         }
+
+         vr[V_OUTX] = (uint8_t)(vout >> 8);
+         vr[V_ENVX] = (uint8_t)(v->env >> 4);
+
+         v->interp_pos += pitch;
+         if ( v->interp_pos > 0x7FFF ) v->interp_pos = 0x7FFF;
+         if ( v->interp_pos >= 0x4000 )
+         {
+            v->interp_pos -= 0x4000;
+            dsp_m.t_brr_header = dsp_m.ram[v->brr_addr];
+            dsp_m.t_brr_byte   = dsp_m.ram[(v->brr_addr + v->brr_offset) & 0xFFFF];
+            dsp_decode_brr( v );
+            if ( (v->brr_offset += 2) >= BRR_BLOCK_SIZE )
+            {
+               v->brr_addr = (v->brr_addr + BRR_BLOCK_SIZE) & 0xFFFF;
+               if ( dsp_m.t_brr_header & 1 )
+               {
+                  uint32_t dir_addr = (uint32_t)dsp_m.t_dir * 0x100u + (uint32_t)vr[V_SRCN] * 4u + 2u;
+                  v->brr_addr = GET_LE16( &dsp_m.ram[dir_addr & 0xFFFFu] );
+                  dsp_m.regs[R_ENDX] |= vbit;
+                  if ( !(dsp_m.t_brr_header & 2) )
+                  {
+                     v->env_mode = ENV_RELEASE;
+                     v->env = 0;
+                  }
+               }
+               v->brr_offset = 1;
+            }
+         }
+
+         if ( dsp_m.regs[R_FLG] & 0x80 )
+         {
+            v->env_mode = ENV_RELEASE;
+            v->env = 0;
+         }
+         else if ( v->env_mode == ENV_RELEASE )
+         {
+            int32_t env = v->env - 8;
+            v->env = env < 0 ? 0 : env;
+         }
+         else
+         {
+            dsp_m.t_adsr0 = vr[V_ADSR0];
+            dsp_run_envelope( v );
+         }
+      }
+   }
+
+   CLAMP16( main_m );
+   {
+      int32_t mvol = (int8_t)dsp_m.regs[R_MVOLL] + (int8_t)dsp_m.regs[R_MVOLR];
+      int32_t sample = (main_m * mvol) >> 8;
+      if ( echo_active )
+      {
+         int32_t evol = (int8_t)dsp_m.regs[R_EVOLL] + (int8_t)dsp_m.regs[R_EVOLR];
+         int32_t echo_in;
+         CLAMP16( echo_m );
+         echo_in = dsp_echo_mono_step( echo_m, 4 );
+         sample += (echo_in * evol) >> 8;
+      }
+      CLAMP16( sample );
+      if ( dsp_m.regs[R_FLG] & 0x40 )
+         sample = 0;
+      out = dsp_m.out;
       WRITE_SAMPLES( sample, sample, out );
       dsp_m.out = out;
    }
@@ -428,8 +695,9 @@ static void dsp_run( int32_t clocks_remain )
 {
    if (Settings.HardDisableAudio)
 \t   return;
-   if (snes_fast_dsp && clocks_remain >= 64)
+   if (snes_dsp_mode <= 1 && clocks_remain >= 64)
    {
+      int use_acc = (snes_dsp_mode == 1);
       if (dsp_m.phase != 0)
       {
          int32_t align = 32 - dsp_m.phase;
@@ -438,8 +706,24 @@ static void dsp_run( int32_t clocks_remain )
       }
       while (clocks_remain >= 64)
       {
-         dsp_run_fast_pair();
+         dsp_run_mono_16k_pair(use_acc);
          clocks_remain -= 64;
+      }
+      if (clocks_remain == 0)
+         return;
+   }
+   else if (snes_dsp_mode == 2 && clocks_remain >= 32)
+   {
+      if (dsp_m.phase != 0)
+      {
+         int32_t align = 32 - dsp_m.phase;
+         dsp_run_exact(align);
+         clocks_remain -= align;
+      }
+      while (clocks_remain >= 32)
+      {
+         dsp_run_mono_32k_sample();
+         clocks_remain -= 32;
       }
       if (clocks_remain == 0)
          return;

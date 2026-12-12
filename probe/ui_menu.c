@@ -58,8 +58,10 @@ static const char *option_value(unsigned row, char *buffer, size_t size)
         case BRIGHTNESS: snprintf(buffer, size, "%u/%u", ui_settings.brightness, UI_BRIGHTNESS_MAX); break;
         case VOLUME: snprintf(buffer, size, "%u/%u", ui_settings.volume, UI_VOLUME_MAX); break;
         case COLORS: snprintf(buffer, size, "%u/4", ui_settings.variant); break;
-        case SNES_SOUND_OR_BACK:
-            return has_snes_sound_option() ? (model_s_snes_fast_sound() ? "Fast (16k)" : "Accurate") : "";
+        case SNES_SOUND_OR_BACK: {
+            static const char *const snes_sound_names[] = {"Fast 16k", "Accurate 16k", "Accurate 32k"};
+            return has_snes_sound_option() ? snes_sound_names[model_s_snes_sound_mode()] : "";
+        }
         default: return "";
     }
     return buffer;
@@ -230,7 +232,7 @@ static void change_option(int direction)
         case COLORS: ui_settings.variant = cycle(ui_settings.variant - 1, 4, direction) + 1; break;
         case SNES_SOUND_OR_BACK:
             if (has_snes_sound_option()) {
-                model_s_snes_set_fast_sound(!model_s_snes_fast_sound());
+                model_s_snes_set_sound_mode(cycle(model_s_snes_sound_mode(), SNES_SOUND_COUNT, direction));
                 snes_sound_dirty = true;
             }
             return;

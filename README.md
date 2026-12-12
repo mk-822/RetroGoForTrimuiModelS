@@ -10,7 +10,7 @@ Linux を介さず microSD から直接起動することで、電源投入か�
   | --- | --- | --- | --- |
   | `.nes` | NES / Famicom | Retro-Go Nofrendo | Mapper 69 + `emu2149` (Sunsoft 5B) 対応 |
   | `.gb`、`.gbc` | Game Boy / Color | Retro-Go Gnuboy | `.srm` バッテリーセーブ対応 |
-  | `.sfc`、`.smc` | Super NES / SFC | `libretro/snes9x2005` | Blargg APU（ゲーム別 `Fast (16k)` / `Accurate` 切替対応）・SA-1 / SPC7110 / SuperFX / S-DD1 / DSP1-4 / C4 / S-RTC・HiROMデインターリーブ対応 |
+  | `.sfc`、`.smc` | Super NES / SFC | `libretro/snes9x2005` | Blargg APU（ゲーム別 `Fast 16k` / `Accurate 16k` / `Accurate 32k` 切替対応）・SA-1 / SPC7110 / SuperFX / S-DD1 / DSP1-4 / C4 / S-RTC・HiROMデインターリーブ対応 |
   | `.gba` | Game Boy Advance | `libretro/gpsp` | ARMv5TE (ARM926EJ-S) dynarec 有効、最大 32 MB ROM 全量 RAM 展開、内蔵オープンソース BIOS（外部 `gba_bios.bin` 自動優先） |
 
 - **高速化・64 MB RAM 活用**
@@ -27,8 +27,8 @@ Linux を介さず microSD から直接起動することで、電源投入か�
 - **UI・フォント・機種別設定**
   - 等倍表示のゲーム内メニューと、`JF-Dot-k12x10` ベースの日本語・英字ビットマップフォントを採用。
   - スケーリング設定（`Auto` / `Native` / `Fit` / `Full` / `Integer` / `Aspect`）および横方向フィルタをプラットフォームごとに個別保存します（`0:/RGUIPREF.BIN`）。
-  - SNES ゲーム中は `Options → SNES Sound` で `Fast (16k)` / `Accurate` を切り替えられ、ROM ごとに自動保存されます（`0:/RGSNDSP.BIN`）。
-  - `Aspect` モードでは縦方向を伸ばさず 4:3 アスペクト比を維持して表示します。
+  - SNES ゲーム中は `Options → SNES Sound` で `Fast 16k` / `Accurate 16k` / `Accurate 32k` を切り替えられ、ROM ごとに自動保存されます（`0:/RGSNDSP.BIN`）。
+  - `Aspect` モードでは縦方向を伸ばさず 4:3 アスペクト比（偶数幅丸め、SNES は 300×224）で表示します。
 
 ## ビルド方法
 

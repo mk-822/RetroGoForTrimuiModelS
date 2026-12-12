@@ -40,15 +40,15 @@ static uint32_t sram_saved_crc;
 static uint16_t pad, input_seen;
 static uint32_t frames, draws;
 static uint32_t current_rom_crc;
-extern int snes_fast_dsp;
+extern int snes_dsp_mode;
 
 enum { SNES_DSP_PREF_MAX = 256 };
 static const char snes_dsp_pref_path[] = "0:/RGSNDSP.BIN";
-static const uint32_t snes_dsp_pref_magic = 0x31504453; // SDP1
+static const uint32_t snes_dsp_pref_magic = 0x32504453; // SDP2
 
 struct SnesDspPrefEntry {
     uint32_t crc;
-    uint8_t fast;
+    uint8_t mode;
     uint8_t reserved[3];
 };
 
@@ -82,33 +82,35 @@ static bool load_dsp_pref_table(struct SnesDspPrefFile *tbl)
     return ok;
 }
 
-static bool load_sound_pref_for_crc(uint32_t rom_crc, bool default_fast)
+static unsigned load_sound_pref_for_crc(uint32_t rom_crc, unsigned default_mode)
 {
     struct SnesDspPrefFile *tbl = malloc(sizeof(*tbl));
     if (!tbl) {
-        return default_fast;
+        return default_mode;
     }
-    bool fast = default_fast;
+    unsigned mode = default_mode;
     if (load_dsp_pref_table(tbl)) {
         for (uint32_t i = 0; i < tbl->count; ++i) {
-            if (tbl->entries[i].crc == rom_crc) {
-                fast = tbl->entries[i].fast != 0;
+            if (tbl->entries[i].crc == rom_crc && tbl->entries[i].mode < SNES_SOUND_COUNT) {
+                mode = tbl->entries[i].mode;
                 break;
             }
         }
     }
     free(tbl);
-    return fast;
+    return mode;
 }
 
-bool model_s_snes_fast_sound(void)
+unsigned model_s_snes_sound_mode(void)
 {
-    return snes_fast_dsp != 0;
+    return (unsigned)snes_dsp_mode < SNES_SOUND_COUNT ? (unsigned)snes_dsp_mode : SNES_SOUND_FAST_16K;
 }
 
-void model_s_snes_set_fast_sound(bool fast)
+void model_s_snes_set_sound_mode(unsigned mode)
 {
-    snes_fast_dsp = fast ? 1 : 0;
+    if (mode < SNES_SOUND_COUNT) {
+        snes_dsp_mode = (int)mode;
+    }
 }
 
 bool model_s_snes_save_sound_pref(void)
@@ -137,7 +139,7 @@ bool model_s_snes_save_sound_pref(void)
         }
     }
     tbl->entries[idx].crc = current_rom_crc;
-    tbl->entries[idx].fast = snes_fast_dsp ? 1u : 0u;
+    tbl->entries[idx].mode = (uint8_t)model_s_snes_sound_mode();
     memset(tbl->entries[idx].reserved, 0, sizeof(tbl->entries[idx].reserved));
     tbl->magic = snes_dsp_pref_magic;
     tbl->crc = rg_crc32(0, (const uint8_t *)tbl, offsetof(struct SnesDspPrefFile, crc));
@@ -354,7 +356,7 @@ bool model_s_snes_start(const char *path, char *reply, size_t size)
         snprintf(sram_rom_path, sizeof(sram_rom_path), "%s", path);
     }
     current_rom_crc = crc;
-    snes_fast_dsp = load_sound_pref_for_crc(crc, true) ? 1 : 0;
+    snes_dsp_mode = (int)load_sound_pref_for_crc(crc, SNES_SOUND_ACC_16K);
     frames = draws = pad = input_seen = 0;
     have_carry = false;
     carry_lr = 0;
@@ -430,10 +432,11 @@ void model_s_snes_poll(uint16_t buttons)
 
 void model_s_snes_status(char *reply, size_t size)
 {
+    static const char *const dsp_names[] = {"fast16k", "acc16k", "acc32k"};
     snprintf(reply, size, "game=running system=SNES frames=%lu drawn=%lu dac=%lu input=%04x under=%lu dsp=%s\r\n",
              (unsigned long)frames, (unsigned long)draws, (unsigned long)speaker_samples(),
              (unsigned)input_seen, (unsigned long)speaker_pcm_underruns(),
-             snes_fast_dsp ? "fast" : "acc");
+             dsp_names[model_s_snes_sound_mode()]);
 }
 
 void model_s_snes_save_sram(void)

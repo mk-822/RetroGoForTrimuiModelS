@@ -382,7 +382,7 @@ static void present_game(const void *source, unsigned width, unsigned height, un
         h = minimum(height, LCD_HEIGHT);
     } else if (mode == SCALE_ASPECT) {
         h = minimum(height, LCD_HEIGHT);
-        w = minimum(LCD_WIDTH, (h * 4u + 1u) / 3u);
+        w = minimum(LCD_WIDTH, ((h * 4u + 2u) / 3u + 1u) & ~1u);
     } else if (mode == SCALE_INTEGER && integer) {
         w = width * integer;
         h = height * integer;
