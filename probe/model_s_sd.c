@@ -374,8 +374,18 @@ DRESULT disk_ioctl(BYTE drive, BYTE command_code, void *buffer)
         *(LBA_t *)buffer = sectors;
         return RES_OK;
     }
+    if (command_code == GET_BLOCK_SIZE) {
+        *(DWORD *)buffer = 1;
+        return RES_OK;
+    }
     return RES_PARERR;
 }
+
+#if FF_MULTI_PARTITION
+PARTITION VolToPart[FF_VOLUMES] = {
+    {0, 1}
+};
+#endif
 #endif
 
 uint32_t sd_sector_count(void)

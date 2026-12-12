@@ -11,6 +11,7 @@
 #include "rom_menu.h"
 #include "rom_files.h"
 #include "resume.h"
+#include "sd_expand.h"
 #include "storage_test.h"
 #include "tusb.h"
 #include "ui_menu.h"
@@ -57,6 +58,9 @@ int main(void)
     }
     board_init_after_tusb();
     bool suppress_boot_menu = from_sd && buttons_boot_menu_held();
+    if (from_sd) {
+        sd_expand_if_needed();
+    }
     ui_settings_load();
     bool autoboot = resume_autoboot_enabled();
     if (!resume_boot(from_sd && !suppress_boot_menu && autoboot)) {

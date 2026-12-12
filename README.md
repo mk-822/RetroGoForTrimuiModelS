@@ -58,12 +58,23 @@ Linux を介さず microSD から直接起動することで、電源投入か�
 
 ## microSD からの直接起動（初回セットアップ）
 
+### 方法 A: リリースイメージを書き込む（推奨・最も簡単）
+
+1. [Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases) から `retro-go-model-s.img.zip` をダウンロードします（または `wsl -- sh ./build-sd-boot.sh` で `build/sd-boot/retro-go-model-s.img.zip` を生成）。
+2. **Rufus** / **balenaEtcher** / **Raspberry Pi Imager** / `dd` などで microSD カードへ書き込みます（Rufus は `.img.zip` をそのまま指定可能）。
+3. microSD を TRIMUI MODEL S に挿して電源を入れます。初回起動時に自動で microSD 全容量へ FAT32 パーティション拡張・フォーマット・`RETROGO.BIN` 復元・`/Roms` フォルダ作成が行われ、数秒でランチャーが起動します。
+4. 起動完了後、電源を切って PC で `/Roms/<機種>/` に ROM を配置する（またはランチャー画面のまま USB 転送する）だけで遊べます。
+
+※ 本体の内蔵 SPI フラッシュ上の純正ファームウェアは一切変更しません。
+
+### 方法 B: 既存の microSD をフォーマットせず導入する（Windows PowerShell）
+
 1. `wsl -- sh ./build-sd-boot.sh` を実行して `build/sd-boot/model-s-spl.bin` と `build/sd-boot/RETROGO.BIN` を生成します。
 2. microSD を PC に接続し、管理者 PowerShell で以下を実行します（ドライブ文字とディスクサイズは `Get-Disk` / `Get-Partition` で確認）：
    ```powershell
    ./install-sd-boot.ps1 -DriveLetter E -CardSize <カードのバイト数>
    ```
-   書き込み前に既存のブート領域を `build/sd-boot/boot-area-before-*.bin` へ退避し、8 KiB 位置へ SPL、FAT ルートへ `RETROGO.BIN` を配置します（本体の内蔵 SPI フラッシュ上の純正ファームウェアは変更しません）。
+   書き込み前に既存のブート領域を `build/sd-boot/boot-area-before-*.bin` へ退避し、8 KiB 位置へ SPL、FAT ルートへ `RETROGO.BIN` を配置します。
 
 ### 2回目以降の更新（USB 転送）
 
