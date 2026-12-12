@@ -96,11 +96,15 @@ Linux を介さず microSD から直接起動することで、電源投入か�
 
 ## ライセンス・謝辞
 
+本プロジェクトは **GNU General Public License v2.0 ([LICENSE](LICENSE))** の下で公開されています（静的リンクする `Retro-Go` / `Nofrendo` / `Gnuboy` / `gpSP` の GPL-2.0 に準拠）。
+
+なお、ビルド時に組み込まれる `libretro/snes9x2005` には **Snes9x の非商用ライセンス条項** が含まれます。配布バイナリ（リリースアセット）は個人・非商用利用の範囲でご利用ください。
+
 本プロジェクトは以下のオープンソースプロジェクトの成果物を利用しています：
-- [Retro-Go](https://github.com/ducalex/retro-go) (Nofrendo / Gnuboy / UI テーマ仕様)
-- [libretro/snes9x2005](https://github.com/libretro/snes9x2005)
-- [libretro/gpsp](https://github.com/libretro/gpsp) (内蔵 Open GBA BIOS 含む)
-- [TinyUSB](https://github.com/hathach/tinyusb) & [allwinner_driver](https://github.com/hathach/allwinner_driver)
-- [FatFs](https://github.com/abbrev/fatfs) & [emu2149](https://github.com/digital-sound-antiques/emu2149)
-- [XBoot TRIMUI ボード設定](https://github.com/xboot/xboot/tree/main/src/arch/arm32/mach-trimui)
+- [Retro-Go](https://github.com/ducalex/retro-go) (Nofrendo / Gnuboy / UI テーマ仕様 — GPL-2.0)
+- [libretro/snes9x2005](https://github.com/libretro/snes9x2005) (Snes9x Non-Commercial / GPL-2.0 / MIT)
+- [libretro/gpsp](https://github.com/libretro/gpsp) (内蔵 Open GBA BIOS 含む — GPL-2.0)
+- [TinyUSB](https://github.com/hathach/tinyusb) (MIT) & [allwinner_driver](https://github.com/hathach/allwinner_driver)
+- [FatFs](https://github.com/abbrev/fatfs) (FatFs License) & [emu2149](https://github.com/digital-sound-antiques/emu2149) (MIT)
+- [XBoot TRIMUI ボード設定](https://github.com/xboot/xboot/tree/main/src/arch/arm32/mach-trimui) (MIT)
 - [JFドットK12x10](http://jikasei.me/font/jf-dotfont/)
