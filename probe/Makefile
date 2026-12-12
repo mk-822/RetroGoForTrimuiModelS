@@ -1,0 +1,78 @@
+BOARD := f1c100s
+include ../../hw/bsp/family_support.mk
+SRC_C := $(filter-out ${SDK_DIR}/machine/sys-mmu.c ${SDK_DIR}/machine/sys-clock.c,$(SRC_C))
+SRC_C += model_s_mmu.c model_s_clock.c
+LD_FILE = examples/model-s-probe/f1c200s.ld
+
+INC += .
+INC += $(TOP)/lib/fatfs/source
+NOFRENDO = lib/retro-go/retro-core/components/nofrendo
+INC += $(TOP)/$(NOFRENDO)
+SNES9X = lib/snes9x2005
+GPSP = lib/gpsp
+RETRO_LIBS = lib/retro-go/components/retro-go/libs
+INC += gnuboy
+SNES9X_INC := -I$(TOP)/$(SNES9X)/source -I$(TOP)/$(SNES9X)/libretro-common/include
+INC += $(TOP)/lib/emu2149
+INC += $(TOP)/$(RETRO_LIBS)/cJSON $(TOP)/$(RETRO_LIBS)/lodepng
+CFLAGS += -ffile-prefix-map=$(TOP)=tinyusb
+SRC_C += main.c usb_descriptors.c model_s_lcd.c model_s_buttons.c display_test.c
+SRC_C += model_s_audio.c model_s_sd.c storage_test.c
+SRC_C += lib/fatfs/source/ff.c lib/fatfs/source/ffunicode.c
+SRC_C += model_s_nes.c map069.c
+SRC_C += model_s_gb.c model_s_snes.c model_s_gba.c model_s_games.c rom_files.c rom_menu.c
+SRC_C += resume.c state_stream.c nes_state.c
+SRC_C += ui_menu.c ui_settings.c ui_theme.c ui_text.c
+SRC_C += usb_file.c
+SRC_C += $(RETRO_LIBS)/cJSON/cJSON.c $(RETRO_LIBS)/lodepng/lodepng.c
+SRC_C += lib/emu2149/emu2149.c
+NES_CORE := $(filter-out $(NOFRENDO)/nes/state.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(NOFRENDO)/*.c $(TOP)/$(NOFRENDO)/nes/*.c $(TOP)/$(NOFRENDO)/mappers/*.c)))
+SRC_C += $(NES_CORE)
+GB_CORE := $(wildcard gnuboy/*.c)
+SNES_CORE := $(filter-out $(SNES9X)/source/apu_blargg.c $(SNES9X)/source/dsp1emu.c $(SNES9X)/source/dsp2emu.c $(SNES9X)/source/dsp4emu.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(SNES9X)/source/*.c)))
+GPSP_C := $(addprefix $(GPSP)/,main.c gba_memory.c savestate.c input.c sound.c cheats.c serial.c gbp.c rfu.c serial_proto.c cpu_threaded.c)
+GPSP_CC := $(addprefix $(GPSP)/,video.cc cpu.cc)
+GPSP_S := $(addprefix $(GPSP)/,bios_data.S arm/arm_stub.S)
+SRC_C += $(GB_CORE) $(SNES_CORE) $(GPSP_C)
+SRC_S += fel.S jfdot12x10.S $(GPSP_S)
+OBJ += $(addprefix $(BUILD)/obj/,$(GPSP_CC:.cc=.o))
+
+include ../../hw/bsp/family_rules.mk
+
+vpath %.cc . $(TOP)
+CXX := $(CROSS_COMPILE)g++
+GPSP_FLAGS := -DHAVE_DYNAREC -DARM_ARCH -DMMAP_JIT_CACHE -DSMALL_TRANSLATION_CACHE \
+              -DFRONTEND_SUPPORTS_RGB565 -DOVERCLOCK_60FPS -DINLINE=inline \
+              -DPRId64=\"lld\" -DPRIu64=\"llu\" -DPRIuPTR=\"lu\" -O3 -fomit-frame-pointer \
+              -Wno-error -Wno-error=implicit-function-declaration -Wno-format -Wno-unused-variable -Wno-unused-label \
+              -Wno-unused-function -Wno-sign-compare -Wno-missing-prototypes -Wno-cast-align -Wno-cast-qual -Wno-shadow \
+              -I$(TOP)/$(GPSP) -I$(TOP)/$(GPSP)/libretro -I$(TOP)/$(GPSP)/libretro/libretro-common/include
+
+$(BUILD)/obj/%.o: %.cc
+	@echo CXX $(notdir $@)
+	@$(CXX) $(filter-out -std=gnu99 -Wstrict-prototypes -Wold-style-definition -Wmissing-prototypes -Werror=strict-prototypes -Werror=old-style-definition -Werror=missing-prototypes -Werror=implicit-function-declaration,$(CFLAGS)) $(filter-out -Wno-missing-prototypes -Wno-error=implicit-function-declaration,$(GPSP_FLAGS)) -fno-rtti -fno-exceptions -std=c++11 -c -o $@ $<
+
+$(OBJ): Makefile
+$(BUILD)/obj/jfdot12x10_asm.o: jfdot12x10.bin
+$(BUILD)/obj/model_s_sd.o $(BUILD)/obj/storage_test.o $(BUILD)/obj/rom_files.o $(BUILD)/obj/rom_menu.o $(BUILD)/obj/resume.o \
+$(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/usb_file.o \
+$(BUILD)/obj/lib/fatfs/source/ff.o $(BUILD)/obj/lib/fatfs/source/ffunicode.o: CFLAGS += -include ffconf.h
+$(addprefix $(BUILD)/obj/,$(NES_CORE:.c=.o)): CFLAGS += -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format
+# Nofrendo selects its bytewise reads with this define. Only the CPU uses it here.
+$(BUILD)/obj/$(NOFRENDO)/nes/cpu.o: CFLAGS += -DIS_BIG_ENDIAN
+$(BUILD)/obj/model_s_nes.o $(BUILD)/obj/map069.o: CFLAGS += -DRETRO_GO -O3
+$(BUILD)/obj/lib/emu2149/emu2149.o: CFLAGS += -O3 -Wno-error
+$(addprefix $(BUILD)/obj/,$(GB_CORE:.c=.o)): CFLAGS += -DRETRO_GO -O3 -Wno-error -Wno-format
+$(BUILD)/obj/model_s_lcd.o: CFLAGS += -O3
+# The lookup table clamps underflow separately for all three RGB565 channels.
+$(addprefix $(BUILD)/obj/,$(SNES_CORE:.c=.o)): CFLAGS += $(SNES9X_INC) -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -DNO_ZERO_LUT -O3 -fomit-frame-pointer -funroll-loops -Wno-error -Wno-format
+$(BUILD)/obj/model_s_snes.o: CFLAGS += $(SNES9X_INC) -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -DNO_ZERO_LUT -O3 -fomit-frame-pointer -DREDIRECT_STATE_STREAM -include state_stream.h
+$(addprefix $(BUILD)/obj/,$(GPSP_C:.c=.o)): CFLAGS += $(GPSP_FLAGS)
+$(BUILD)/obj/model_s_gba.o: CFLAGS += $(GPSP_FLAGS) -include ffconf.h -DREDIRECT_STATE_STREAM -include state_stream.h
+$(BUILD)/obj/$(GPSP)/bios_data_asm.o: ASFLAGS += -Wa,-I$(TOP)/$(GPSP)
+$(BUILD)/obj/$(GPSP)/arm/arm_stub_asm.o: ASFLAGS += $(GPSP_FLAGS)
+$(BUILD)/obj/nes_state.o: CFLAGS += -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format -I$(TOP)/$(NOFRENDO)/nes -DREDIRECT_STATE_STREAM -include state_stream.h
+$(BUILD)/obj/gnuboy/gnuboy.o: CFLAGS += -DREDIRECT_STATE_STREAM -include state_stream.h
+$(BUILD)/obj/$(RETRO_LIBS)/lodepng/lodepng.o: CFLAGS += -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_DISK -Wno-error
+$(BUILD)/obj/$(RETRO_LIBS)/cJSON/cJSON.o: CFLAGS += -Wno-float-equal
+-include $(OBJ:.o=.d)

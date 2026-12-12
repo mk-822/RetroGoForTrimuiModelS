@@ -1,0 +1,262 @@
+#include <stdio.h>
+#include <string.h>
+
+#include "bsp/board_api.h"
+#include "boot_info.h"
+#include "display_test.h"
+#include "model_s_audio.h"
+#include "model_s_games.h"
+#include "model_s_lcd.h"
+#include "model_s_sd.h"
+#include "rom_menu.h"
+#include "rom_files.h"
+#include "resume.h"
+#include "storage_test.h"
+#include "tusb.h"
+#include "ui_menu.h"
+#include "ui_settings.h"
+#include "usb_file.h"
+
+static const char banner[] = "TRIMUI MODEL S RAM probe ready\r\n";
+enum { MAX_REPLY = 144 };
+_Static_assert(CFG_TUD_CDC_TX_BUFSIZE >= MAX_REPLY, "CDC TX FIFO must fit one probe reply");
+extern void jump_to_bootrom_fel(void) __attribute__((noreturn));
+
+static void send_line(const char *line)
+{
+    tud_cdc_write_str(line);
+    tud_cdc_write_flush();
+}
+
+static void return_to_fel(void)
+{
+    resume_finish();
+    model_s_game_stop();
+    speaker_stop();
+    sd_shutdown();
+    lcd_shutdown();
+    tud_disconnect();
+    tusb_time_delay_ms_api(300);
+    jump_to_bootrom_fel();
+}
+
+int main(void)
+{
+    bool from_sd = SD_BOOT_INFO->tag == SD_BOOT_TAG;
+    uint32_t loader_ms = from_sd ? SD_BOOT_INFO->loader_ms : 0;
+    SD_BOOT_INFO->tag = 0;
+    board_init();
+    buttons_init();
+    lcd_init();
+    const tusb_rhport_init_t usb = {
+        .role = TUSB_ROLE_DEVICE,
+        .speed = TUSB_SPEED_FULL
+    };
+    if (!tusb_init(0, &usb)) {
+        return 1;
+    }
+    board_init_after_tusb();
+    bool suppress_boot_menu = from_sd && buttons_boot_menu_held();
+    ui_settings_load();
+    bool autoboot = resume_autoboot_enabled();
+    if (!resume_boot(from_sd && !suppress_boot_menu && autoboot)) {
+        rom_menu_open();
+    }
+    uint32_t menu_ms = tusb_time_millis_api();
+
+    bool announced = false;
+    bool overflow = false;
+    bool diagnostic = false;
+    bool wait_release = false;
+    uint16_t previous_buttons = 0;
+    char command[ROM_PATH_SIZE + 6];
+    size_t length = 0;
+    while (true) {
+        tud_task();
+        lcd_poll();
+        uint32_t now = tusb_time_millis_api();
+        speaker_poll(now);
+        usb_file_poll(now, tud_cdc_ready());
+        if (suppress_boot_menu && !buttons_boot_menu_held()) {
+            suppress_boot_menu = false;
+        }
+        if (!usb_file_active() && buttons_poll(now)) {
+            struct ModelSButtons keys = buttons_state();
+            uint16_t newly_held = keys.held & ~previous_buttons;
+            if (suppress_boot_menu) {
+                newly_held &= ~(1u << BUTTON_MENU);
+            }
+            const uint16_t fel_buttons = (1u << BUTTON_L) | (1u << BUTTON_R) | (1u << BUTTON_MENU);
+            if ((keys.held & fel_buttons) == fel_buttons) {
+                return_to_fel();
+            }
+            if (ui_menu_active()) {
+                ui_menu_press(newly_held);
+                wait_release = !ui_menu_active();
+            } else if (model_s_game_running()) {
+                if (newly_held & (1u << BUTTON_MENU)) {
+                    ui_menu_open(true);
+                }
+            } else if (diagnostic && (newly_held & (1u << BUTTON_MENU))) {
+                diagnostic = false;
+                rom_menu_draw();
+            } else if (diagnostic) {
+                if (newly_held & (1u << BUTTON_START)) {
+                    speaker_start();
+                }
+                display_test_draw(keys);
+            } else if (newly_held & (1u << BUTTON_X)) {
+                diagnostic = true;
+                display_test_draw(keys);
+            } else if (newly_held & (1u << BUTTON_MENU)) {
+                ui_menu_open(false);
+            } else {
+                rom_menu_press(newly_held);
+            }
+            previous_buttons = keys.held;
+            if (!keys.held) {
+                wait_release = false;
+            }
+        }
+        if (!ui_menu_active()) {
+            uint16_t game_buttons = wait_release ? 0 : previous_buttons;
+            model_s_game_poll(game_buttons);
+        }
+        resume_poll(0);
+        ui_menu_poll();
+        if (!tud_cdc_ready()) {
+            announced = false;
+            overflow = false;
+            length = 0;
+            continue;
+        }
+        if (!announced) {
+            send_line(banner);
+            announced = true;
+        }
+        if (!tud_cdc_available() || tud_cdc_write_available() < MAX_REPLY) {
+            continue;
+        }
+
+        int ch = tud_cdc_read_char();
+        if (ch == '\r' || ch == '\n') {
+            if (length == 0) {
+                continue;
+            }
+            command[length] = '\0';
+            char file_reply[MAX_REPLY];
+            if (!overflow && usb_file_command(command, !model_s_game_running() && !ui_menu_active() && !diagnostic,
+                                               file_reply, sizeof(file_reply))) {
+                send_line(file_reply);
+            } else if (usb_file_active()) {
+                send_line("put=error line\r\n");
+            } else if (!overflow && strcmp(command, "ping") == 0) {
+                send_line("pong\r\n");
+            } else if (!overflow && strcmp(command, "uptime") == 0) {
+                char reply[40];
+                snprintf(reply, sizeof(reply), "uptime_ms=%lu\r\n",
+                         (unsigned long)tusb_time_millis_api());
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "boot") == 0) {
+                char reply[72];
+                snprintf(reply, sizeof(reply), "boot=%s loader_ms=%lu menu_ms=%lu\r\n",
+                         from_sd ? "sd" : "ram", (unsigned long)loader_ms, (unsigned long)menu_ms);
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "lcd") == 0) {
+                char reply[48];
+                snprintf(reply, sizeof(reply), "lcd=320x240 vblanks=%lu frame=%08lx\r\n",
+                         (unsigned long)lcd_vblanks(), (unsigned long)lcd_frame_hash());
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "lcdinfo") == 0) {
+                char reply[64];
+                uint32_t debug = lcd_debug_status();
+                snprintf(reply, sizeof(reply), "lcdinfo line=%u fifo_under=%u\r\n",
+                         (unsigned)((debug >> 16) & 0x3ff), (unsigned)(debug >> 31));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "input") == 0) {
+                char reply[48];
+                struct ModelSButtons keys = buttons_state();
+                snprintf(reply, sizeof(reply), "held=%04x pressed=%04x released=%04x\r\n",
+                         (unsigned)keys.held, (unsigned)keys.pressed, (unsigned)keys.released);
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "tone") == 0) {
+                if (model_s_game_running()) {
+                    send_line("tone=game-running\r\n");
+                } else {
+                    send_line(speaker_start() ? "tone=started\r\n" : "tone=error\r\n");
+                }
+            } else if (!overflow && strcmp(command, "audio") == 0) {
+                char reply[64];
+                snprintf(reply, sizeof(reply), "audio=%s samples=%lu\r\n",
+                         speaker_status(), (unsigned long)speaker_samples());
+                send_line(reply);
+            } else if (!overflow && (strcmp(command, "sd") == 0 || strcmp(command, "rom") == 0 ||
+                                     strcmp(command, "romfull") == 0)) {
+                char reply[MAX_REPLY];
+                if (model_s_game_running()) {
+                    snprintf(reply, sizeof(reply), "sd=game-running\r\n");
+                } else if (command[0] == 's') {
+                    speaker_stop();
+                    storage_test_card(reply, sizeof(reply));
+                } else {
+                    speaker_stop();
+                    storage_test_rom(reply, sizeof(reply), strcmp(command, "romfull") == 0);
+                }
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "game") == 0) {
+                char reply[MAX_REPLY];
+                model_s_game_start("0:/Roms/nes/Gimmick!.nes", reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strncmp(command, "play /Roms/", 11) == 0) {
+                char reply[MAX_REPLY];
+                char path[ROM_PATH_SIZE];
+                size_t length_path = strlen(command + 5);
+                if (length_path + 2 >= sizeof(path)) {
+                    send_line("game=error path\r\n");
+                } else {
+                    path[0] = '0';
+                    path[1] = ':';
+                    memcpy(path + 2, command + 5, length_path + 1);
+                    if (!model_s_game_start(path, reply, sizeof(reply))) {
+                        rom_menu_return();
+                    }
+                    send_line(reply);
+                }
+            } else if (!overflow && strcmp(command, "gameinfo") == 0) {
+                char reply[MAX_REPLY];
+                model_s_game_status(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "gameaudio") == 0) {
+                char reply[MAX_REPLY];
+                model_s_game_audio_status(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "resume") == 0) {
+                char reply[MAX_REPLY];
+                resume_status(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "restore") == 0 && !model_s_game_running()) {
+                send_line(resume_boot(true) ? "restore=ok\r\n" : "restore=unavailable\r\n");
+            } else if (!overflow && strcmp(command, "menu") == 0) {
+                char reply[MAX_REPLY];
+                rom_menu_status(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "ui") == 0) {
+                char reply[MAX_REPLY];
+                ui_menu_status(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "fel") == 0) {
+                send_line("returning to FEL\r\n");
+                tusb_time_delay_ms_api(100);
+                return_to_fel();
+            } else {
+                send_line("commands: ping, boot, lcd, input, sd, game, play, gameinfo, resume, restore, menu, ui, fel\r\n");
+            }
+            length = 0;
+            overflow = false;
+        } else if (ch >= 0 && length < sizeof(command) - 1) {
+            command[length++] = (char)ch;
+        } else if (ch >= 0) {
+            overflow = true;
+        }
+    }
+}

@@ -1,0 +1,16 @@
+#pragma once
+#pragma GCC system_header
+#include "snes9x.h"
+#include "soundux.h"
+#include "memmap.h"
+#include "apu.h"
+#include "display.h"
+#include "gfx.h"
+#include "cpuexec.h"
+#include "srtc.h"
+#include "sa1.h"
+#include "spc7110.h"
+#include "fxemu.h"
+#include "sdd1.h"
+#include "dma.h"
+#include "ppu.h"
