@@ -10,7 +10,7 @@ Linux を介さず microSD から直接起動することで、電源投入か�
   | --- | --- | --- | --- |
   | `.nes` | NES / Famicom | Retro-Go Nofrendo | Mapper 69 + `emu2149` (Sunsoft 5B) 対応 |
   | `.gb`、`.gbc` | Game Boy / Color | Retro-Go Gnuboy | `.srm` バッテリーセーブ対応 |
-  | `.sfc`、`.smc` | Super NES / SFC | `libretro/snes9x2005` | SA-1 / SPC7110 / SuperFX / S-DD1 / DSP1-4 / C4 / S-RTC・HiROMデインターリーブ対応 |
+  | `.sfc`、`.smc` | Super NES / SFC | `libretro/snes9x2005` | Blargg APU（ゲーム別 `Fast (16k)` / `Accurate` 切替対応）・SA-1 / SPC7110 / SuperFX / S-DD1 / DSP1-4 / C4 / S-RTC・HiROMデインターリーブ対応 |
   | `.gba` | Game Boy Advance | `libretro/gpsp` | ARMv5TE (ARM926EJ-S) dynarec 有効、最大 32 MB ROM 全量 RAM 展開、内蔵オープンソース BIOS（外部 `gba_bios.bin` 自動優先） |
 
 - **高速化・64 MB RAM 活用**
@@ -27,6 +27,7 @@ Linux を介さず microSD から直接起動することで、電源投入か�
 - **UI・フォント・機種別設定**
   - 等倍表示のゲーム内メニューと、`JF-Dot-k12x10` ベースの日本語・英字ビットマップフォントを採用。
   - スケーリング設定（`Auto` / `Native` / `Fit` / `Full` / `Integer` / `Aspect`）および横方向フィルタをプラットフォームごとに個別保存します（`0:/RGUIPREF.BIN`）。
+  - SNES ゲーム中は `Options → SNES Sound` で `Fast (16k)` / `Accurate` を切り替えられ、ROM ごとに自動保存されます（`0:/RGSNDSP.BIN`）。
   - `Aspect` モードでは縦方向を伸ばさず 4:3 アスペクト比を維持して表示します。
 
 ## ビルド方法
@@ -76,16 +77,17 @@ Linux を介さず microSD から直接起動することで、電源投入か�
    ```
    書き込み前に既存のブート領域を `build/sd-boot/boot-area-before-*.bin` へ退避し、8 KiB 位置へ SPL、FAT ルートへ `RETROGO.BIN` を配置します。
 
-### 2回目以降の更新（USB 転送）
+### 2回目以降の更新
 
-ランチャー画面で PC と USB 接続し、PowerShell から `RETROGO.BIN` や ROM ファイルを microSD へ直接転送できます（CRC-32 検証付き）：
+SPL（`model-s-spl.bin`）は最大 8 MiB のペイロードに対応しているため、**通常のアップデートは microSD ルートの `RETROGO.BIN` を上書きするだけ**で完了します（セーブデータや ROM・設定ファイルはそのまま維持されます）。
+
+- **方法 1（PC でコピー）**: [Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases) から最新の `RETROGO.BIN` をダウンロードし、microSD カード直下の `RETROGO.BIN` を上書きします。
+- **方法 2（USB 転送）**: ランチャー画面で PC と USB 接続し、PowerShell から `RETROGO.BIN` や ROM ファイルを microSD へ直接転送できます（CRC-32 検証付き）：
 
 ```powershell
 ./send-usb-file.ps1 -Path '.\build\sd-boot\RETROGO.BIN' -Destination '/RETROGO.BIN'
 ./send-usb-file.ps1 -Path '.\Example.gba' -Destination '/Roms/gba/Example.gba'
 ```
-
-※ SPL（`model-s-spl.bin`）は最大 8 MiB のペイロードに対応しているため、通常アップデート時は `/RETROGO.BIN` の差し替えのみで完了します。
 
 ## ディレクトリ構成（microSD）
 

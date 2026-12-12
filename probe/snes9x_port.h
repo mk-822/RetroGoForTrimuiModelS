@@ -1,9 +1,13 @@
 #pragma once
 #pragma GCC system_header
 #include "snes9x.h"
+#ifdef USE_BLARGG_APU
+#include "apu_blargg.h"
+#else
 #include "soundux.h"
-#include "memmap.h"
 #include "apu.h"
+#endif
+#include "memmap.h"
 #include "display.h"
 #include "gfx.h"
 #include "cpuexec.h"

@@ -21,7 +21,7 @@ SRC_C += model_s_audio.c model_s_sd.c storage_test.c
 SRC_C += lib/fatfs/source/ff.c lib/fatfs/source/ffunicode.c
 SRC_C += model_s_nes.c map069.c
 SRC_C += model_s_gb.c model_s_snes.c model_s_gba.c model_s_games.c rom_files.c rom_menu.c
-SRC_C += resume.c state_stream.c nes_state.c
+SRC_C += resume.c state_stream.c nes_state.c snes_sa1.c snes_apu_blargg.c
 SRC_C += ui_menu.c ui_settings.c ui_theme.c ui_text.c
 SRC_C += usb_file.c sd_expand.c
 SRC_C += $(RETRO_LIBS)/cJSON/cJSON.c $(RETRO_LIBS)/lodepng/lodepng.c
@@ -29,7 +29,7 @@ SRC_C += lib/emu2149/emu2149.c
 NES_CORE := $(filter-out $(NOFRENDO)/nes/state.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(NOFRENDO)/*.c $(TOP)/$(NOFRENDO)/nes/*.c $(TOP)/$(NOFRENDO)/mappers/*.c)))
 SRC_C += $(NES_CORE)
 GB_CORE := $(wildcard gnuboy/*.c)
-SNES_CORE := $(filter-out $(SNES9X)/source/apu_blargg.c $(SNES9X)/source/dsp1emu.c $(SNES9X)/source/dsp2emu.c $(SNES9X)/source/dsp4emu.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(SNES9X)/source/*.c)))
+SNES_CORE := $(filter-out $(SNES9X)/source/apu.c $(SNES9X)/source/soundux.c $(SNES9X)/source/spc700.c $(SNES9X)/source/apu_blargg.c $(SNES9X)/source/sa1.c $(SNES9X)/source/dsp1emu.c $(SNES9X)/source/dsp2emu.c $(SNES9X)/source/dsp4emu.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(SNES9X)/source/*.c)))
 GPSP_C := $(addprefix $(GPSP)/,main.c gba_memory.c savestate.c input.c sound.c cheats.c serial.c gbp.c rfu.c serial_proto.c cpu_threaded.c)
 GPSP_CC := $(addprefix $(GPSP)/,video.cc cpu.cc)
 GPSP_S := $(addprefix $(GPSP)/,bios_data.S arm/arm_stub.S)
@@ -65,8 +65,9 @@ $(BUILD)/obj/lib/emu2149/emu2149.o: CFLAGS += -O3 -Wno-error
 $(addprefix $(BUILD)/obj/,$(GB_CORE:.c=.o)): CFLAGS += -DRETRO_GO -O3 -Wno-error -Wno-format
 $(BUILD)/obj/model_s_lcd.o: CFLAGS += -O3
 # The lookup table clamps underflow separately for all three RGB565 channels.
-$(addprefix $(BUILD)/obj/,$(SNES_CORE:.c=.o)): CFLAGS += $(SNES9X_INC) -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -DNO_ZERO_LUT -O3 -fomit-frame-pointer -funroll-loops -Wno-error -Wno-format
-$(BUILD)/obj/model_s_snes.o: CFLAGS += $(SNES9X_INC) -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -DNO_ZERO_LUT -O3 -fomit-frame-pointer -DREDIRECT_STATE_STREAM -include state_stream.h
+$(addprefix $(BUILD)/obj/,$(SNES_CORE:.c=.o)) $(BUILD)/obj/snes_sa1.o: CFLAGS += $(SNES9X_INC) -DUSE_BLARGG_APU -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -O3 -fomit-frame-pointer -funroll-loops -Wno-error -Wno-format
+$(BUILD)/obj/snes_apu_blargg.o: CFLAGS += $(SNES9X_INC) -DUSE_BLARGG_APU -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -O2 -fomit-frame-pointer -Wno-error -Wno-format
+$(BUILD)/obj/model_s_snes.o: CFLAGS += $(SNES9X_INC) -DUSE_BLARGG_APU -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -O3 -fomit-frame-pointer -DREDIRECT_STATE_STREAM -include state_stream.h
 $(addprefix $(BUILD)/obj/,$(GPSP_C:.c=.o)): CFLAGS += $(GPSP_FLAGS)
 $(BUILD)/obj/model_s_gba.o: CFLAGS += $(GPSP_FLAGS) -include ffconf.h -DREDIRECT_STATE_STREAM -include state_stream.h
 $(BUILD)/obj/$(GPSP)/bios_data_asm.o: ASFLAGS += -Wa,-I$(TOP)/$(GPSP)

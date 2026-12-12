@@ -1,3 +1,4 @@
+#include "ff.h"
 #include "model_s_snes.h"
 #include "model_s_audio.h"
 #include "model_s_buttons.h"
@@ -16,11 +17,21 @@ bool reduce_sprite_flicker = false;
 int one_c = 6, slow_one_c = 8, two_c = 12;
 char *rom_filename = NULL;
 
-enum { VIDEO_PITCH = SNES_WIDTH, VIDEO_LINES = SNES_HEIGHT_EXTENDED + 1, MAX_AUDIO = 320, SNES_SRAM_MAX = 0x20000 };
-static uint16_t screens[2][VIDEO_PITCH * VIDEO_LINES] __attribute__((aligned(32)));
-static uint8_t depth[2][VIDEO_PITCH * VIDEO_LINES] __attribute__((aligned(32)));
-static int16_t pcm[2 * MAX_AUDIO];
-static bool sound_initialized;
+enum {
+    VIDEO_PITCH = SNES_WIDTH,
+    VIDEO_LINES = SNES_HEIGHT_EXTENDED + 1,
+    VIDEO_SAFETY = 32,
+    VIDEO_ALLOC_BYTES = (SNES_WIDTH * 2) * VIDEO_LINES * 2 + VIDEO_SAFETY,
+    VIDEO_Z_ALLOC_BYTES = (SNES_WIDTH * 2) * VIDEO_LINES + VIDEO_SAFETY,
+    SNES_APU_RATE = 32000,
+    APU_STEREO_CAP = 4096,
+    SNES_SRAM_MAX = 0x20000
+};
+
+static int16_t apu_stereo[APU_STEREO_CAP];
+static int16_t mono_out[APU_STEREO_CAP / 4];
+static bool have_carry;
+static int32_t carry_lr;
 static unsigned skipped_frames;
 static uint32_t frame_due_ms;
 static uint32_t frame_accum;
@@ -28,19 +39,186 @@ static char sram_rom_path[ROM_PATH_SIZE];
 static uint32_t sram_saved_crc;
 static uint16_t pad, input_seen;
 static uint32_t frames, draws;
+static uint32_t current_rom_crc;
+extern int snes_fast_dsp;
+
+enum { SNES_DSP_PREF_MAX = 256 };
+static const char snes_dsp_pref_path[] = "0:/RGSNDSP.BIN";
+static const uint32_t snes_dsp_pref_magic = 0x31504453; // SDP1
+
+struct SnesDspPrefEntry {
+    uint32_t crc;
+    uint8_t fast;
+    uint8_t reserved[3];
+};
+
+struct SnesDspPrefFile {
+    uint32_t magic;
+    uint32_t count;
+    struct SnesDspPrefEntry entries[SNES_DSP_PREF_MAX];
+    uint32_t crc;
+};
+
+static bool load_dsp_pref_table(struct SnesDspPrefFile *tbl)
+{
+    memset(tbl, 0, sizeof(*tbl));
+    FATFS volume;
+    FIL file;
+    bool ok = false;
+    if (f_mount(&volume, "0:", 1) == FR_OK && f_open(&file, snes_dsp_pref_path, FA_READ) == FR_OK) {
+        UINT n = 0;
+        if (f_read(&file, tbl, sizeof(*tbl), &n) == FR_OK && n == sizeof(*tbl) &&
+            tbl->magic == snes_dsp_pref_magic && tbl->count <= SNES_DSP_PREF_MAX &&
+            tbl->crc == rg_crc32(0, (const uint8_t *)tbl, offsetof(struct SnesDspPrefFile, crc))) {
+            ok = true;
+        }
+        f_close(&file);
+    }
+    f_mount(NULL, "0:", 0);
+    if (!ok) {
+        memset(tbl, 0, sizeof(*tbl));
+        tbl->magic = snes_dsp_pref_magic;
+    }
+    return ok;
+}
+
+static bool load_sound_pref_for_crc(uint32_t rom_crc, bool default_fast)
+{
+    struct SnesDspPrefFile *tbl = malloc(sizeof(*tbl));
+    if (!tbl) {
+        return default_fast;
+    }
+    bool fast = default_fast;
+    if (load_dsp_pref_table(tbl)) {
+        for (uint32_t i = 0; i < tbl->count; ++i) {
+            if (tbl->entries[i].crc == rom_crc) {
+                fast = tbl->entries[i].fast != 0;
+                break;
+            }
+        }
+    }
+    free(tbl);
+    return fast;
+}
+
+bool model_s_snes_fast_sound(void)
+{
+    return snes_fast_dsp != 0;
+}
+
+void model_s_snes_set_fast_sound(bool fast)
+{
+    snes_fast_dsp = fast ? 1 : 0;
+}
+
+bool model_s_snes_save_sound_pref(void)
+{
+    if (!current_rom_crc) {
+        return true;
+    }
+    struct SnesDspPrefFile *tbl = malloc(sizeof(*tbl));
+    if (!tbl) {
+        return false;
+    }
+    load_dsp_pref_table(tbl);
+    uint32_t idx = tbl->count;
+    for (uint32_t i = 0; i < tbl->count; ++i) {
+        if (tbl->entries[i].crc == current_rom_crc) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == tbl->count) {
+        if (tbl->count < SNES_DSP_PREF_MAX) {
+            ++tbl->count;
+        } else {
+            memmove(&tbl->entries[0], &tbl->entries[1], (SNES_DSP_PREF_MAX - 1) * sizeof(tbl->entries[0]));
+            idx = SNES_DSP_PREF_MAX - 1;
+        }
+    }
+    tbl->entries[idx].crc = current_rom_crc;
+    tbl->entries[idx].fast = snes_fast_dsp ? 1u : 0u;
+    memset(tbl->entries[idx].reserved, 0, sizeof(tbl->entries[idx].reserved));
+    tbl->magic = snes_dsp_pref_magic;
+    tbl->crc = rg_crc32(0, (const uint8_t *)tbl, offsetof(struct SnesDspPrefFile, crc));
+
+    FATFS volume;
+    FIL file;
+    bool ok = false;
+    if (f_mount(&volume, "0:", 1) == FR_OK &&
+        f_open(&file, snes_dsp_pref_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
+        UINT n = 0;
+        ok = f_write(&file, tbl, sizeof(*tbl), &n) == FR_OK && n == sizeof(*tbl);
+        if (f_close(&file) != FR_OK) {
+            ok = false;
+        }
+    }
+    f_mount(NULL, "0:", 0);
+    free(tbl);
+    return ok;
+}
+
+static void snes_audio_callback(void)
+{
+    S9xFinalizeSamples();
+    int32_t avail = S9xGetSampleCount();
+    if (avail <= 0) {
+        return;
+    }
+    while (avail > 0) {
+        uint32_t chunk = (uint32_t)avail > APU_STEREO_CAP ? APU_STEREO_CAP : (uint32_t)avail;
+        chunk &= ~1u;
+        if (!chunk) {
+            break;
+        }
+        S9xMixSamples(apu_stereo, chunk);
+        avail -= (int32_t)chunk;
+
+        unsigned out_n = 0;
+        for (uint32_t i = 0; i < chunk; i += 2u) {
+            int32_t lr = (int32_t)apu_stereo[i] + (int32_t)apu_stereo[i + 1u];
+            if (!have_carry) {
+                carry_lr = lr;
+                have_carry = true;
+            } else {
+                mono_out[out_n++] = (int16_t)((carry_lr + lr) >> 2);
+                have_carry = false;
+            }
+        }
+        if (out_n > 0) {
+            speaker_pcm_submit(mono_out, out_n);
+        }
+    }
+}
 
 void S9xInitDisplay(void)
 {
+    S9xDeinitDisplay();
     GFX.Pitch = VIDEO_PITCH * sizeof(uint16_t);
     GFX.ZPitch = VIDEO_PITCH;
-    GFX.Screen = (uint8_t *)screens[0];
-    GFX.SubScreen = (uint8_t *)screens[1];
-    GFX.ZBuffer = depth[0];
-    GFX.SubZBuffer = depth[1];
+    GFX.Screen_buffer = (uint8_t *)calloc(1, VIDEO_ALLOC_BYTES);
+    GFX.SubScreen_buffer = (uint8_t *)calloc(1, VIDEO_ALLOC_BYTES);
+    GFX.ZBuffer_buffer = (uint8_t *)calloc(1, VIDEO_Z_ALLOC_BYTES);
+    GFX.SubZBuffer_buffer = (uint8_t *)calloc(1, VIDEO_Z_ALLOC_BYTES);
+    if (GFX.Screen_buffer && GFX.SubScreen_buffer && GFX.ZBuffer_buffer && GFX.SubZBuffer_buffer) {
+        GFX.Screen = GFX.Screen_buffer + VIDEO_SAFETY;
+        GFX.SubScreen = GFX.SubScreen_buffer + VIDEO_SAFETY;
+        GFX.ZBuffer = GFX.ZBuffer_buffer + VIDEO_SAFETY;
+        GFX.SubZBuffer = GFX.SubZBuffer_buffer + VIDEO_SAFETY;
+        GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
+    }
 }
 
 void S9xDeinitDisplay(void)
 {
+    free(GFX.Screen_buffer);
+    free(GFX.SubScreen_buffer);
+    free(GFX.ZBuffer_buffer);
+    free(GFX.SubZBuffer_buffer);
+    GFX.Screen = GFX.Screen_buffer = NULL;
+    GFX.SubScreen = GFX.SubScreen_buffer = NULL;
+    GFX.ZBuffer = GFX.ZBuffer_buffer = NULL;
+    GFX.SubZBuffer = GFX.SubZBuffer_buffer = NULL;
 }
 
 uint32_t S9xReadJoypad(int32_t port)
@@ -125,20 +303,22 @@ bool model_s_snes_start(const char *path, char *reply, size_t size)
         .FrameTimePAL = 20000,
         .FrameTimeNTSC = 16667,
         .ControllerOption = SNES_JOYPAD,
-        .SoundPlaybackRate = SPEAKER_SAMPLE_RATE,
+        .SoundPlaybackRate = SNES_APU_RATE,
+        .SoundInputRate = SNES_APU_RATE,
+        .SoundSync = false,
         .APUEnabled = true,
         .NextAPUEnabled = true,
         .InterpolatedSound = true,
+        .DisableSoundEcho = false,
     };
     S9xInitDisplay();
-    if (!S9xInitMemory() || !S9xInitAPU() ||
-        (!sound_initialized && !S9xInitSound())) {
+    if (!GFX.Screen || !S9xInitMemory() || !S9xInitAPU() || !S9xInitSound(32, 0)) {
         free(rom);
         model_s_snes_stop();
         snprintf(reply, size, "game=error SNES-init\r\n");
         return false;
     }
-    sound_initialized = true;
+    S9xSetSamplesAvailableCallback(snes_audio_callback);
     if (!S9xInitGFX() || length < 32768 || length > MAX_ROM_SIZE + 512u) {
         free(rom);
         model_s_snes_stop();
@@ -157,6 +337,11 @@ bool model_s_snes_start(const char *path, char *reply, size_t size)
         snprintf(reply, size, "game=error SNES-load\r\n");
         return false;
     }
+    if (Settings.SA1 && Memory.SRAMMask == 0u) {
+        /* SA-1 cartridges always provide BW-RAM even when cartridge SRAMSize == 0 */
+        Memory.SRAMMask = 0xffffu;
+    }
+    S9xClearSamples();
     sram_rom_path[0] = 0;
     if (Memory.SRAM && Memory.SRAMSize > 0) {
         size_t sram_bytes = (size_t)Memory.SRAMMask + 1u;
@@ -168,8 +353,11 @@ bool model_s_snes_start(const char *path, char *reply, size_t size)
         sram_saved_crc = rg_crc32(0, Memory.SRAM, sram_bytes);
         snprintf(sram_rom_path, sizeof(sram_rom_path), "%s", path);
     }
-    S9xSetPlaybackRate(SPEAKER_SAMPLE_RATE);
+    current_rom_crc = crc;
+    snes_fast_dsp = load_sound_pref_for_crc(crc, true) ? 1 : 0;
     frames = draws = pad = input_seen = 0;
+    have_carry = false;
+    carry_lr = 0;
     skipped_frames = 0;
     frame_due_ms = tusb_time_millis_api();
     frame_accum = 0;
@@ -208,8 +396,8 @@ void model_s_snes_poll(uint16_t buttons)
         }
     }
     input_seen |= pad;
-    bool behind = (lag >= 8) || (queued < count && frames > 4u);
-    if ((behind || lcd_frame_pending()) && skipped_frames < 3u) {
+    bool behind = (lag >= 16) || (queued < (count / 2u) && frames > 4u);
+    if ((behind || lcd_frame_pending()) && skipped_frames < 2u) {
         IPPU.RenderThisFrame = false;
         ++skipped_frames;
     } else {
@@ -218,7 +406,8 @@ void model_s_snes_poll(uint16_t buttons)
     }
     bool draw = IPPU.RenderThisFrame;
     S9xMainLoop();
-    if (draw) {
+    snes_audio_callback();
+    if (draw && GFX.Screen) {
         unsigned width = (unsigned)IPPU.RenderedScreenWidth;
         unsigned height = (unsigned)IPPU.RenderedScreenHeight;
         unsigned pitch = GFX.Pitch >> 1;
@@ -229,15 +418,10 @@ void model_s_snes_poll(uint16_t buttons)
             height = VIDEO_LINES;
         }
         if (width && height && pitch && ((height - 1) * pitch + width <= VIDEO_PITCH * VIDEO_LINES)) {
-            lcd_present_rgb565(screens[0], width, height, pitch);
+            lcd_present_rgb565((const uint16_t *)(const void *)GFX.Screen, width, height, pitch);
             ++draws;
         }
     }
-    S9xMixSamples(pcm, (int32_t)(2 * count));
-    for (unsigned i = 0; i < count; ++i) {
-        pcm[i] = (int16_t)(((int)pcm[2 * i] + pcm[2 * i + 1]) / 2);
-    }
-    speaker_pcm_submit(pcm, count);
     frame_accum += 1000u;
     frame_due_ms += frame_accum / fps;
     frame_accum %= fps;
@@ -246,9 +430,10 @@ void model_s_snes_poll(uint16_t buttons)
 
 void model_s_snes_status(char *reply, size_t size)
 {
-    snprintf(reply, size, "game=running system=SNES frames=%lu drawn=%lu dac=%lu input=%04x under=%lu\r\n",
+    snprintf(reply, size, "game=running system=SNES frames=%lu drawn=%lu dac=%lu input=%04x under=%lu dsp=%s\r\n",
              (unsigned long)frames, (unsigned long)draws, (unsigned long)speaker_samples(),
-             (unsigned)input_seen, (unsigned long)speaker_pcm_underruns());
+             (unsigned)input_seen, (unsigned long)speaker_pcm_underruns(),
+             snes_fast_dsp ? "fast" : "acc");
 }
 
 void model_s_snes_save_sram(void)
@@ -273,25 +458,31 @@ void model_s_snes_stop(void)
     S9xDeinitGFX();
     S9xDeinitAPU();
     S9xDeinitMemory();
+    S9xDeinitDisplay();
     sram_rom_path[0] = 0;
 }
 
-static const uint32_t snes_state_magic = 0x35303953u; // S905
+static const uint32_t snes_state_magic = 0x36303953u; // S906 (Blargg APU)
 
 bool model_s_snes_state(const char *file, bool save)
 {
+    uint8_t *apu_buf = (uint8_t *)malloc(SPC_SAVE_STATE_BLOCK_SIZE);
+    if (!apu_buf) {
+        return false;
+    }
     FILE *fp = fopen(file, save ? "wb" : "rb");
     if (!fp) {
+        free(apu_buf);
         return false;
     }
     bool ok = true;
     if (save) {
         S9xPackStatus();
-        S9xAPUPackStatus();
         S9xUpdateRTC();
         S9xSRTCPreSaveState();
         SA1.Registers.PC = (uint16_t)(SA1.PC - SA1.PCBase);
         S9xSA1PackStatus();
+        S9xAPUSaveState(apu_buf);
 
         uint32_t magic = snes_state_magic;
         ok = ok && fwrite(&magic, sizeof(magic), 1, fp) == 1;
@@ -303,16 +494,12 @@ bool model_s_snes_state(const char *file, bool save)
         ok = ok && fwrite(Memory.RAM, 0x20000, 1, fp) == 1;
         ok = ok && fwrite(Memory.SRAM, 0x20000, 1, fp) == 1;
         ok = ok && fwrite(Memory.FillRAM, 0x8000, 1, fp) == 1;
-        ok = ok && fwrite(&APU, sizeof(APU), 1, fp) == 1;
-        ok = ok && fwrite(&IAPU, sizeof(IAPU), 1, fp) == 1;
-        ok = ok && fwrite(IAPU.RAM, 0x10000, 1, fp) == 1;
-        ok = ok && fwrite(&SoundData, sizeof(SoundData), 1, fp) == 1;
+        ok = ok && fwrite(apu_buf, SPC_SAVE_STATE_BLOCK_SIZE, 1, fp) == 1;
         ok = ok && fwrite(&SA1, sizeof(SA1), 1, fp) == 1;
         ok = ok && fwrite(&s7r, sizeof(s7r), 1, fp) == 1;
         ok = ok && fwrite(&rtc_f9, sizeof(rtc_f9), 1, fp) == 1;
     } else {
         uint32_t magic = 0;
-        uint8_t *iapu_ram = IAPU.RAM;
         uint32_t sa1_old_flags = SA1.Flags;
         SSA1 sa1_state;
 
@@ -327,21 +514,15 @@ bool model_s_snes_state(const char *file, bool save)
             ok = ok && fread(Memory.RAM, 0x20000, 1, fp) == 1;
             ok = ok && fread(Memory.SRAM, 0x20000, 1, fp) == 1;
             ok = ok && fread(Memory.FillRAM, 0x8000, 1, fp) == 1;
-            ok = ok && fread(&APU, sizeof(APU), 1, fp) == 1;
-            ok = ok && fread(&IAPU, sizeof(IAPU), 1, fp) == 1;
-            ok = ok && fread(iapu_ram, 0x10000, 1, fp) == 1;
-            ok = ok && fread(&SoundData, sizeof(SoundData), 1, fp) == 1;
+            ok = ok && fread(apu_buf, SPC_SAVE_STATE_BLOCK_SIZE, 1, fp) == 1;
             ok = ok && fread(&sa1_state, sizeof(sa1_state), 1, fp) == 1;
             ok = ok && fread(&s7r, sizeof(s7r), 1, fp) == 1;
             ok = ok && fread(&rtc_f9, sizeof(rtc_f9), 1, fp) == 1;
         }
         if (ok) {
-            ptrdiff_t iapu_offset = iapu_ram - IAPU.RAM;
-            IAPU.PC += iapu_offset;
-            IAPU.DirectPage += iapu_offset;
-            IAPU.WaitAddress1 = NULL;
-            IAPU.WaitAddress2 = NULL;
-            IAPU.RAM = iapu_ram;
+            S9xAPULoadState(apu_buf);
+            S9xClearSamples();
+            have_carry = false;
 
             SA1.Flags               = sa1_state.Flags;
             SA1.NMIActive           = sa1_state.NMIActive;
@@ -364,11 +545,6 @@ bool model_s_snes_state(const char *file, bool save)
             CPU.WaitAddress = NULL;
             CPU.PCAtOpcodeStart = NULL;
             S9xFixColourBrightness();
-            S9xAPUUnpackStatus();
-            S9xFixSoundAfterSnapshotLoad();
-            for (unsigned i = 0; i < NUM_CHANNELS; ++i) {
-                SoundData.channels[i].block = SoundData.channels[i].decoded;
-            }
             ICPU.ShiftedPB = ICPU.Registers.PB << 16;
             ICPU.ShiftedDB = ICPU.Registers.DB << 16;
             S9xSetPCBase(ICPU.ShiftedPB + ICPU.Registers.PC);
@@ -378,5 +554,6 @@ bool model_s_snes_state(const char *file, bool save)
         }
     }
     fclose(fp);
+    free(apu_buf);
     return ok;
 }

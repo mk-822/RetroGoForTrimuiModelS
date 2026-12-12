@@ -12,9 +12,9 @@ static const uint8_t button_pins[BUTTON_COUNT] = {
     [BUTTON_R] = PIN(GPIO_D, 1)
 };
 
-enum { POLL_MS = 2, DEBOUNCE_SAMPLES = 5 };
+enum { POLL_MS = 1, DEBOUNCE_LOCK_MS = 10 };
 static uint32_t last_poll;
-static uint8_t debounce[BUTTON_COUNT];
+static uint32_t lock_until[BUTTON_COUNT];
 static struct ModelSButtons state;
 
 void buttons_init(void)
@@ -46,14 +46,15 @@ bool buttons_poll(uint32_t now)
 
     uint16_t before = state.held;
     for (unsigned i = 0; i < BUTTON_COUNT; ++i) {
+        if ((int32_t)(now - lock_until[i]) < 0) {
+            continue;
+        }
         unsigned pin = button_pins[i];
         uint16_t bit = (uint16_t)(1u << i);
         bool raw = (levels[pin / 32] & (1u << (pin % 32))) == 0;
-        if (raw == ((state.held & bit) != 0)) {
-            debounce[i] = 0;
-        } else if (++debounce[i] == DEBOUNCE_SAMPLES) {
-            debounce[i] = 0;
+        if (raw != ((state.held & bit) != 0)) {
             state.held ^= bit;
+            lock_until[i] = now + DEBOUNCE_LOCK_MS;
             if (raw) {
                 state.pressed |= bit;
             } else {

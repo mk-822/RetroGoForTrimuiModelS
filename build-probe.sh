@@ -115,6 +115,462 @@ if cmp -s "$stage/nes_state.c.tmp" "$stage/nes_state.c"; then
 else
     mv "$stage/nes_state.c.tmp" "$stage/nes_state.c"
 fi
+sa1_src=$tinyusb/lib/snes9x2005/source/sa1.c
+# Fix SA-1 BW-RAM bank mask (0x1f instead of 7) and 2 KiB I-RAM DMA mask (0x7ff instead of 0x3ff, no zeroing len on exact 0x800).
+sed -e 's/Memory\.BWRAM = Memory\.SRAM + (byte & 7) \* 0x2000;/Memory.BWRAM = Memory.SRAM + (((uint32_t)(byte \& 0x1fu) * 0x2000u) \& 0x1ffffu);/' \
+    -e 's/SA1\.BWRAM = Memory\.SRAM + (val & 7) \* 0x2000;/SA1.BWRAM = Memory.SRAM + (((uint32_t)(val \& 0x1fu) * 0x2000u) \& 0x1ffffu);/' \
+    -e 's/Memory\.BWRAM = Memory\.SRAM + (Memory\.FillRAM \[0x2224\] & 7) \* 0x2000;/Memory.BWRAM = Memory.SRAM + (((uint32_t)(Memory.FillRAM[0x2224] \& 0x1fu) * 0x2000u) \& 0x1ffffu);/' \
+    -e 's/SA1\.sum = (remainder << 16) | quotient;/SA1.sum = ((uint32_t)remainder << 16) | (uint16_t)quotient;/' \
+    -e 's/src &= Memory\.SRAMMask;/src \&= 0x1ffffu;/' \
+    -e 's/dst &= Memory\.SRAMMask;/dst \&= 0x1ffffu;/' \
+    -e 's/src &= 0x3ff;/src \&= 0x7ff;/' \
+    -e 's/dst &= 0x3ff;/dst \&= 0x7ff;/' \
+    -e 's/len &= 0x3ff;/if (len > 0x800u) len = 0x800u;/' \
+    -e 's/len &= Memory\.SRAMMask;/if (len > 0x20000u) len = 0x20000u;/' \
+    "$sa1_src" > "$stage/snes_sa1.c.tmp"
+if cmp -s "$stage/snes_sa1.c.tmp" "$stage/snes_sa1.c"; then
+    rm "$stage/snes_sa1.c.tmp"
+else
+    mv "$stage/snes_sa1.c.tmp" "$stage/snes_sa1.c"
+fi
+# ARM926EJ-S cannot perform unaligned 16/32-bit loads/stores (BLARGG_NONPORTABLE breaks SPC700).
+sed -e 's/#define BLARGG_NONPORTABLE 1/#define BLARGG_NONPORTABLE 0/' \
+    "$tinyusb/lib/snes9x2005/source/blargg_endian.h" > "$stage/blargg_endian_safe.h.tmp"
+if cmp -s "$stage/blargg_endian_safe.h.tmp" "$stage/blargg_endian_safe.h"; then
+    rm "$stage/blargg_endian_safe.h.tmp"
+else
+    mv "$stage/blargg_endian_safe.h.tmp" "$stage/blargg_endian_safe.h"
+fi
+python3 - "$tinyusb/lib/snes9x2005/source/apu_blargg.c" "$stage/snes_apu_blargg.c.tmp" <<'PY'
+import sys
+
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+
+def replace_once(s, old, new):
+    if old not in s:
+        raise SystemExit(f"patch target not found: {old[:80]!r}")
+    return s.replace(old, new, 1)
+
+text = replace_once(text, '"blargg_endian.h"', '"blargg_endian_safe.h"')
+
+# Fast exact READ_COUNTER without software division (ARM926 has no hardware divider).
+old_counter = """#define READ_COUNTER(rate) (((uint32_t) dsp_m.counter + counter_offsets [rate]) % counter_rates [rate])"""
+new_counter = """static uint32_t const counter_inv [32] =
+{
+   139806u,
+   2097152u, 2796203u,
+   3355444u, 4194304u, 5592406u,
+   6710887u, 8388608u, 11184811u,
+   13421773u, 16777216u, 22369622u,
+   26843546u, 33554432u, 44739243u,
+   53687092u, 67108864u, 89478486u,
+   107374183u, 134217728u, 178956971u,
+   214748365u, 268435456u, 357913942u,
+   429496730u, 536870912u, 715827883u,
+   858993460u, 1073741824u, 1431655766u,
+   2147483648u, 0u
+};
+
+static INLINE uint32_t dsp_read_counter_nz(uint32_t rate)
+{
+   if (rate == 31u) return 0u;
+   if (rate == 0u) return 1u;
+   uint32_t x = (uint32_t)dsp_m.counter + counter_offsets[rate];
+   uint32_t d = counter_rates[rate];
+   uint32_t q = (uint32_t)(((uint64_t)x * (uint64_t)counter_inv[rate]) >> 32);
+   return x - q * d;
+}
+
+#define READ_COUNTER(rate) dsp_read_counter_nz((uint32_t)(rate))
+
+int snes_fast_dsp = 0;"""
+text = replace_once(text, old_counter, new_counter)
+
+# Accurate mode: skip interpolation when voice envelope is zero.
+old_v3c_interp = """   output = dsp_interpolate( v );
+
+   /* Noise */
+   if ( dsp_m.t_non & v->vbit )
+      output = (int16_t) (dsp_m.noise * 2);
+
+   /* Apply envelope */
+   dsp_m.t_output = (output * v->env) >> 11 & ~1;"""
+new_v3c_interp = """   if ( v->env )
+   {
+      if ( dsp_m.t_non & v->vbit )
+         output = (int16_t) (dsp_m.noise * 2);
+      else
+         output = dsp_interpolate( v );
+      dsp_m.t_output = (output * v->env) >> 11 & ~1;
+   }
+   else
+   {
+      dsp_m.t_output = 0;
+   }"""
+text = replace_once(text, old_v3c_interp, new_v3c_interp)
+
+# Accurate mode: skip voice output multiply/clamp when sample is zero.
+old_vout = """static INLINE void dsp_voice_output( dsp_voice_t const* v, int32_t ch )
+{
+   int32_t amp;"""
+new_vout = """static INLINE void dsp_voice_output( dsp_voice_t const* v, int32_t ch )
+{
+   int32_t amp;
+   if ( dsp_m.t_output == 0 ) return;"""
+text = replace_once(text, old_vout, new_vout)
+
+# Fast 16 kHz mono DSP path (64 clocks = 2 output samples per iteration) when snes_fast_dsp != 0.
+old_dsp_run = """static void dsp_run( int32_t clocks_remain )
+{
+   int32_t phase;
+   if (Settings.HardDisableAudio)
+\t   return;
+   phase = dsp_m.phase;
+   dsp_m.phase = (phase + clocks_remain) & 31;"""
+
+new_dsp_run = """static void dsp_run_fast_pair(void)
+{
+   int32_t main_m = 0;
+   int32_t prev_out = 0;
+   int32_t i;
+   int16_t *out;
+
+   dsp_m.t_pmon = dsp_m.regs[R_PMON] & 0xFE;
+   dsp_m.t_non  = dsp_m.regs[R_NON];
+   dsp_m.t_eon  = dsp_m.regs[R_EON];
+   dsp_m.t_dir  = dsp_m.regs[R_DIR];
+   dsp_m.kon    = dsp_m.new_kon;
+   dsp_m.new_kon = 0;
+   dsp_m.t_koff = dsp_m.regs[R_KOFF];
+
+   RUN_COUNTERS();
+   if ( !READ_COUNTER( dsp_m.regs[R_FLG] & 0x1F ) )
+   {
+      int32_t feedback = (dsp_m.noise << 13) ^ (dsp_m.noise << 14);
+      dsp_m.noise = (feedback & 0x4000) ^ (dsp_m.noise >> 1);
+   }
+
+   for ( i = 0; i < VOICE_COUNT; ++i )
+   {
+      dsp_voice_t *v = &dsp_m.voices[i];
+      uint8_t *vr = v->regs;
+      int32_t vbit = v->vbit;
+
+      if ( dsp_m.t_koff & vbit )
+         v->env_mode = ENV_RELEASE;
+
+      if ( dsp_m.kon & vbit )
+      {
+         v->kon_delay = 5;
+         v->env_mode  = ENV_ATTACK;
+      }
+
+      if ( v->kon_delay )
+      {
+         if ( v->kon_delay == 5 )
+         {
+            uint32_t dir_addr = (uint32_t)dsp_m.t_dir * 0x100u + (uint32_t)vr[V_SRCN] * 4u;
+            v->brr_addr   = GET_LE16( &dsp_m.ram[dir_addr & 0xFFFFu] );
+            v->brr_offset = 1;
+            v->buf_pos    = 0;
+            dsp_m.regs[R_ENDX] &= ~vbit;
+         }
+         v->env        = 0;
+         v->hidden_env = 0;
+         v->interp_pos = 0;
+         if ( v->kon_delay <= 2 )
+         {
+            v->kon_delay = 0;
+            /* Pre-decode first BRR chunk so buffer is ready */
+            dsp_m.t_brr_header = dsp_m.ram[v->brr_addr];
+            dsp_m.t_brr_byte   = dsp_m.ram[(v->brr_addr + v->brr_offset) & 0xFFFF];
+            dsp_decode_brr( v );
+            if ( (v->brr_offset += 2) >= BRR_BLOCK_SIZE )
+               v->brr_offset = 1;
+         }
+         else
+         {
+            v->kon_delay -= 2;
+         }
+         vr[V_OUTX] = 0;
+         vr[V_ENVX] = 0;
+         prev_out   = 0;
+         continue;
+      }
+
+      if ( v->env == 0 && v->env_mode == ENV_RELEASE )
+      {
+         vr[V_OUTX] = 0;
+         vr[V_ENVX] = 0;
+         prev_out   = 0;
+         continue;
+      }
+
+      {
+         int32_t pitch = vr[V_PITCHL] | ((vr[V_PITCHH] & 0x3F) << 8);
+         int32_t output, vout, step;
+
+         if ( dsp_m.t_pmon & vbit )
+            pitch += ((prev_out >> 5) * pitch) >> 10;
+
+         if ( v->env )
+         {
+            if ( dsp_m.t_non & vbit )
+            {
+               output = (int16_t)(dsp_m.noise * 2);
+            }
+            else
+            {
+               int32_t *in = &v->buf[(v->interp_pos >> 12) + v->buf_pos];
+               int32_t frac = (v->interp_pos >> 4) & 0xFF;
+               output = in[1] + (((in[2] - in[1]) * frac) >> 8);
+            }
+            vout = (output * v->env) >> 11 & ~1;
+            prev_out = vout;
+            {
+               int32_t vol = (int8_t)vr[V_VOLL] + (int8_t)vr[V_VOLR];
+               main_m += (vout * vol) >> 8;
+            }
+         }
+         else
+         {
+            vout = 0;
+            prev_out = 0;
+         }
+
+         vr[V_OUTX] = (uint8_t)(vout >> 8);
+         vr[V_ENVX] = (uint8_t)(v->env >> 4);
+
+         /* Advance pitch by 2 samples (16 kHz -> 32 kHz equivalent) */
+         step = pitch << 1;
+         if ( step > 0x7FFF ) step = 0x7FFF;
+         v->interp_pos += step;
+         while ( v->interp_pos >= 0x4000 )
+         {
+            v->interp_pos -= 0x4000;
+            dsp_m.t_brr_header = dsp_m.ram[v->brr_addr];
+            dsp_m.t_brr_byte   = dsp_m.ram[(v->brr_addr + v->brr_offset) & 0xFFFF];
+            dsp_decode_brr( v );
+            if ( (v->brr_offset += 2) >= BRR_BLOCK_SIZE )
+            {
+               v->brr_addr = (v->brr_addr + BRR_BLOCK_SIZE) & 0xFFFF;
+               if ( dsp_m.t_brr_header & 1 )
+               {
+                  uint32_t dir_addr = (uint32_t)dsp_m.t_dir * 0x100u + (uint32_t)vr[V_SRCN] * 4u + 2u;
+                  v->brr_addr = GET_LE16( &dsp_m.ram[dir_addr & 0xFFFFu] );
+                  dsp_m.regs[R_ENDX] |= vbit;
+                  if ( !(dsp_m.t_brr_header & 2) )
+                  {
+                     v->env_mode = ENV_RELEASE;
+                     v->env = 0;
+                     v->brr_offset = 1;
+                     break;
+                  }
+               }
+               v->brr_offset = 1;
+            }
+         }
+
+         if ( dsp_m.regs[R_FLG] & 0x80 )
+         {
+            v->env_mode = ENV_RELEASE;
+            v->env = 0;
+         }
+         else if ( v->env_mode == ENV_RELEASE )
+         {
+            int32_t env = v->env - 16;
+            v->env = env < 0 ? 0 : env;
+         }
+         else
+         {
+            dsp_m.t_adsr0 = vr[V_ADSR0];
+            dsp_run_envelope( v );
+         }
+      }
+   }
+
+   /* Second counter tick + second envelope step for active ADSR/GAIN voices */
+   RUN_COUNTERS();
+   if ( !READ_COUNTER( dsp_m.regs[R_FLG] & 0x1F ) )
+   {
+      int32_t feedback = (dsp_m.noise << 13) ^ (dsp_m.noise << 14);
+      dsp_m.noise = (feedback & 0x4000) ^ (dsp_m.noise >> 1);
+   }
+   for ( i = 0; i < VOICE_COUNT; ++i )
+   {
+      dsp_voice_t *v = &dsp_m.voices[i];
+      if ( !v->kon_delay && v->env_mode != ENV_RELEASE )
+      {
+         dsp_m.t_adsr0 = v->regs[V_ADSR0];
+         dsp_run_envelope( v );
+      }
+   }
+
+   CLAMP16( main_m );
+   {
+      int32_t mvol = (int8_t)dsp_m.regs[R_MVOLL] + (int8_t)dsp_m.regs[R_MVOLR];
+      int32_t sample = (main_m * mvol) >> 8;
+      CLAMP16( sample );
+      if ( dsp_m.regs[R_FLG] & 0x40 )
+         sample = 0;
+      out = dsp_m.out;
+      WRITE_SAMPLES( sample, sample, out );
+      WRITE_SAMPLES( sample, sample, out );
+      dsp_m.out = out;
+   }
+}
+
+static void dsp_run_exact( int32_t clocks_remain );
+
+static void dsp_run( int32_t clocks_remain )
+{
+   if (Settings.HardDisableAudio)
+\t   return;
+   if (snes_fast_dsp && clocks_remain >= 64)
+   {
+      if (dsp_m.phase != 0)
+      {
+         int32_t align = 32 - dsp_m.phase;
+         dsp_run_exact(align);
+         clocks_remain -= align;
+      }
+      while (clocks_remain >= 64)
+      {
+         dsp_run_fast_pair();
+         clocks_remain -= 64;
+      }
+      if (clocks_remain == 0)
+         return;
+   }
+   dsp_run_exact(clocks_remain);
+}
+
+static void dsp_run_exact( int32_t clocks_remain )
+{
+   int32_t phase;
+   phase = dsp_m.phase;
+   dsp_m.phase = (phase + clocks_remain) & 31;"""
+text = replace_once(text, old_dsp_run, new_dsp_run)
+
+text = replace_once(
+    text,
+    "static int32_t\t\treference_time;\nstatic uint32_t\t\tspc_remainder;",
+    "static int32_t\t\treference_time;\nstatic uint32_t\t\tspc_remainder;\nstatic int32_t\t\tapu_pending_cycles = 0;",
+)
+
+text = replace_once(
+    text,
+    "void S9xFinalizeSamples(void)\n{\n",
+    "static void apu_flush_pending(int32_t cur_cycles);\n\nvoid S9xFinalizeSamples(void)\n{\n   apu_flush_pending(CPU.Cycles);\n",
+)
+
+old_exec = """uint8_t S9xAPUReadPort (int32_t port)\t{ return ((uint8_t) spc_run_until_(S9X_APU_GET_CLOCK(CPU.Cycles))[port]); }
+
+/* Emulated port write at specified time */
+
+void S9xAPUWritePort (int32_t port, uint8_t byte)
+{
+   spc_run_until_( S9X_APU_GET_CLOCK(CPU.Cycles) ) [0x10 + port] = byte;
+   m.ram.ram [0xF4 + port] = byte;
+}
+
+void S9xAPUSetReferenceTime (int32_t cpucycles)
+{
+   reference_time = cpucycles;
+}
+
+void S9xAPUExecute()
+{
+   /* Accumulate partial APU cycles */
+   spc_end_frame(S9X_APU_GET_CLOCK(CPU.Cycles));
+
+   spc_remainder = S9X_APU_GET_CLOCK_REMAINDER(CPU.Cycles);
+   reference_time = CPU.Cycles;
+
+   if (SPC_SAMPLE_COUNT() >= APU_MINIMUM_SAMPLE_BLOCK || !sound_in_sync)
+      sa_callback();
+}"""
+
+new_exec = """static void apu_flush_pending(int32_t cur_cycles)
+{
+   int32_t total = apu_pending_cycles + (cur_cycles - reference_time);
+   apu_pending_cycles = 0;
+   reference_time = cur_cycles;
+   if (total > 0)
+   {
+      uint32_t num = ratio_numerator * (uint32_t)total + spc_remainder;
+      int32_t clk = (int32_t)(num / ratio_denominator);
+      spc_remainder = num % ratio_denominator;
+      if (clk > 0)
+         spc_end_frame(clk);
+   }
+}
+
+uint8_t S9xAPUReadPort (int32_t port)
+{
+   apu_flush_pending(CPU.Cycles);
+   return ((uint8_t) spc_run_until_(0)[port]);
+}
+
+/* Emulated port write at specified time */
+
+void S9xAPUWritePort (int32_t port, uint8_t byte)
+{
+   apu_flush_pending(CPU.Cycles);
+   spc_run_until_(0)[0x10 + port] = byte;
+   m.ram.ram [0xF4 + port] = byte;
+}
+
+void S9xAPUSetReferenceTime (int32_t cpucycles)
+{
+   reference_time = cpucycles;
+}
+
+void S9xAPUExecute()
+{
+   apu_pending_cycles += CPU.Cycles - reference_time;
+   reference_time = CPU.Cycles;
+   if (apu_pending_cycles >= (32 * 1364))
+   {
+      apu_flush_pending(CPU.Cycles);
+      if (SPC_SAMPLE_COUNT() >= APU_MINIMUM_SAMPLE_BLOCK || !sound_in_sync)
+         sa_callback();
+   }
+}"""
+
+text = replace_once(text, old_exec, new_exec)
+
+text = replace_once(
+    text,
+    "void S9xResetAPU()\n{\n   reference_time = 0;",
+    "void S9xResetAPU()\n{\n   apu_pending_cycles = 0;\n   reference_time = 0;",
+)
+text = replace_once(
+    text,
+    "void S9xSoftResetAPU()\n{\n   reference_time = 0;",
+    "void S9xSoftResetAPU()\n{\n   apu_pending_cycles = 0;\n   reference_time = 0;",
+)
+text = replace_once(
+    text,
+    "void S9xAPUSaveState (uint8_t *block)\n#endif\n{\n   uint8_t *ptr;",
+    "void S9xAPUSaveState (uint8_t *block)\n#endif\n{\n   uint8_t *ptr;\n   apu_flush_pending(CPU.Cycles);",
+)
+text = replace_once(
+    text,
+    "   S9xResetAPU();\n\n   spc_copy_state(&ptr, to_apu_from_state);",
+    "   S9xResetAPU();\n   apu_pending_cycles = 0;\n\n   spc_copy_state(&ptr, to_apu_from_state);",
+)
+
+with open(dst_path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(text)
+PY
+if cmp -s "$stage/snes_apu_blargg.c.tmp" "$stage/snes_apu_blargg.c"; then
+    rm "$stage/snes_apu_blargg.c.tmp"
+else
+    mv "$stage/snes_apu_blargg.c.tmp" "$stage/snes_apu_blargg.c"
+fi
 make -C "$stage" -j "${JOBS:-4}"
 cp "$stage/_build/f1c100s/model-s-probe.bin" build/
 cp "$stage/_build/f1c100s/model-s-probe.elf" build/

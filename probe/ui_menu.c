@@ -4,6 +4,7 @@
 #include "model_s_audio.h"
 #include "model_s_games.h"
 #include "model_s_lcd.h"
+#include "model_s_snes.h"
 #include "resume.h"
 #include "rom_menu.h"
 #include "ui_settings.h"
@@ -15,7 +16,7 @@
 
 enum MenuPage { CLOSED, GAME_MENU, OPTIONS, RESET_CONFIRM };
 enum GameItem { CONTINUE, GAME_OPTIONS, RESET_GAME, QUIT };
-enum OptionItem { SCALING, FILTER, BRIGHTNESS, VOLUME, THEME, COLORS, BACK };
+enum OptionItem { SCALING, FILTER, BRIGHTNESS, VOLUME, THEME, COLORS, SNES_SOUND_OR_BACK, SNES_BACK };
 
 static const char *const game_items[] = {
     "Continue", "Options", "Reset", "Quit"
@@ -23,12 +24,30 @@ static const char *const game_items[] = {
 static const char *const option_items[] = {
     "Scaling", "Filter", "Brightness", "Volume", "Theme", "Color variant", "Back"
 };
+static const char *const snes_option_items[] = {
+    "Scaling", "Filter", "Brightness", "Volume", "Theme", "Color variant", "SNES Sound", "Back"
+};
 static const char *const scaling_names[] = {"Auto", "Native", "Fit", "Full", "Integer", "Aspect"};
 static uint32_t scene[LCD_WIDTH * LCD_HEIGHT];
 static enum MenuPage page;
 static unsigned cursor;
-static bool game_context, settings_dirty, saving_in_menu;
+static bool game_context, settings_dirty, snes_sound_dirty, saving_in_menu;
 static const char *message;
+
+static bool has_snes_sound_option(void)
+{
+    return game_context && model_s_game_system() == ROM_SNES;
+}
+
+static unsigned option_row_count(void)
+{
+    return has_snes_sound_option() ? 8u : 7u;
+}
+
+static unsigned option_back_row(void)
+{
+    return has_snes_sound_option() ? (unsigned)SNES_BACK : (unsigned)SNES_SOUND_OR_BACK;
+}
 
 static const char *option_value(unsigned row, char *buffer, size_t size)
 {
@@ -39,6 +58,8 @@ static const char *option_value(unsigned row, char *buffer, size_t size)
         case BRIGHTNESS: snprintf(buffer, size, "%u/%u", ui_settings.brightness, UI_BRIGHTNESS_MAX); break;
         case VOLUME: snprintf(buffer, size, "%u/%u", ui_settings.volume, UI_VOLUME_MAX); break;
         case COLORS: snprintf(buffer, size, "%u/4", ui_settings.variant); break;
+        case SNES_SOUND_OR_BACK:
+            return has_snes_sound_option() ? (model_s_snes_fast_sound() ? "Fast (16k)" : "Accurate") : "";
         default: return "";
     }
     return buffer;
@@ -69,8 +90,8 @@ static void draw(void)
         title = "RESTART GAME?";
     }
     static const char *const reset_items[] = {"Cancel", "Restart"};
-    const char *const *items = page == OPTIONS ? option_items : page == RESET_CONFIRM ? reset_items : game_items;
-    unsigned rows = page == OPTIONS ? 7 : page == RESET_CONFIRM ? 2 : 4;
+    const char *const *items = page == OPTIONS ? (has_snes_sound_option() ? snes_option_items : option_items) : page == RESET_CONFIRM ? reset_items : game_items;
+    unsigned rows = page == OPTIONS ? option_row_count() : page == RESET_CONFIRM ? 2 : 4;
     unsigned w = 224;
     unsigned x = (LCD_WIDTH - w) / 2;
     unsigned h = 44 + 16 * rows;
@@ -168,14 +189,21 @@ static void close_menu(bool leave_game)
 
 static bool back(void)
 {
-    if (page == OPTIONS && settings_dirty) {
+    if (page == OPTIONS && (settings_dirty || snes_sound_dirty)) {
         resume_drain();
-        if (!ui_settings_save()) {
-            message = "Unable to save settings";
+        bool ok = true;
+        if (settings_dirty) {
+            ok = ui_settings_save();
             settings_dirty = false;
+        }
+        if (snes_sound_dirty) {
+            ok = model_s_snes_save_sound_pref() && ok;
+            snes_sound_dirty = false;
+        }
+        if (!ok) {
+            message = "Unable to save settings";
             return false;
         }
-        settings_dirty = false;
     }
     if (page == RESET_CONFIRM || (page == OPTIONS && game_context)) {
         cursor = page == RESET_CONFIRM ? RESET_GAME : GAME_OPTIONS;
@@ -200,6 +228,12 @@ static void change_option(int direction)
         case VOLUME: ui_settings.volume = cycle(ui_settings.volume, UI_VOLUME_MAX + 1, direction); break;
         case THEME: ui_theme_choose(direction); break;
         case COLORS: ui_settings.variant = cycle(ui_settings.variant - 1, 4, direction) + 1; break;
+        case SNES_SOUND_OR_BACK:
+            if (has_snes_sound_option()) {
+                model_s_snes_set_fast_sound(!model_s_snes_fast_sound());
+                snes_sound_dirty = true;
+            }
+            return;
         default: return;
     }
     settings_dirty = true;
@@ -233,7 +267,7 @@ void ui_menu_press(uint16_t pressed)
     if (!saving_in_menu && message && strcmp(message, "OK") != 0) {
         message = NULL;
     }
-    unsigned count = page == OPTIONS ? 7 : page == RESET_CONFIRM ? 2 : 4;
+    unsigned count = page == OPTIONS ? option_row_count() : page == RESET_CONFIRM ? 2 : 4;
     if (pressed & ((1u << BUTTON_MENU) | (1u << BUTTON_B))) {
         back();
     } else if (pressed & (1u << BUTTON_UP)) {
@@ -245,7 +279,7 @@ void ui_menu_press(uint16_t pressed)
     } else if (pressed & ((1u << BUTTON_A) | (1u << BUTTON_START))) {
         if (page == GAME_MENU) {
             select_game_item();
-        } else if (page == OPTIONS && cursor != BACK) {
+        } else if (page == OPTIONS && cursor != option_back_row()) {
             change_option(1);
         } else if (page == RESET_CONFIRM && cursor == 1) {
             close_menu(!resume_restart_current());
