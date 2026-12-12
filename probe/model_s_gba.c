@@ -415,8 +415,8 @@ void model_s_gba_poll(uint16_t buttons)
     input_seen |= current_retropad;
     update_input();
 
-    bool behind = (lag >= 8) || (queued < out_count && frames > 4u);
-    if ((behind || lcd_frame_pending()) && skipped_frames < 3u) {
+    bool behind = (lag >= 24) || (queued < (out_count / 2u) && frames > 8u);
+    if (behind && skipped_frames < 3u) {
         skip_next_frame = 1;
         ++skipped_frames;
     } else {
@@ -435,6 +435,7 @@ void model_s_gba_poll(uint16_t buttons)
     }
 
     if (!skip_next_frame) {
+        lcd_poll();
         lcd_present_rgb565(gba_screen_pixels, GBA_SCREEN_WIDTH, GBA_SCREEN_HEIGHT, GBA_SCREEN_PITCH);
         ++draws;
     }

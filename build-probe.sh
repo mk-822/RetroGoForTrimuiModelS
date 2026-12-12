@@ -9,6 +9,7 @@ retro_go_commit=4ced120669750ca7228fd0414211430c1d923166
 emu2149_commit=441f3dc295a9b82db16921461f0678b483db8304
 snes9x2005_commit=a79dfe9047e7fec58808aefe48ad2bf499c7af11
 gpsp_commit=5819380c2ffb0900219d700a382ee68c464ebb99
+genplusgx_commit=51348f65738b0c75f4b8b4488fbc67645e3769af
 
 fetch_dependency() {
     path=$1
@@ -34,11 +35,20 @@ fetch_dependency "$tinyusb/lib/retro-go" https://github.com/ducalex/retro-go.git
 fetch_dependency "$tinyusb/lib/emu2149" https://github.com/digital-sound-antiques/emu2149.git "$emu2149_commit"
 fetch_dependency "$tinyusb/lib/snes9x2005" https://github.com/libretro/snes9x2005.git "$snes9x2005_commit"
 fetch_dependency "$tinyusb/lib/gpsp" https://github.com/libretro/gpsp.git "$gpsp_commit"
+fetch_dependency "$tinyusb/lib/genplusgx" https://github.com/libretro/Genesis-Plus-GX.git "$genplusgx_commit"
 
 stage=$tinyusb/examples/model-s-probe
-mkdir -p "$stage/mappers" "$stage/gnuboy" build
+mkdir -p "$stage/mappers" "$stage/gnuboy" "$stage/gpgx" build
 for source in probe/*; do
+    [ -f "$source" ] || continue
     destination=$stage/${source##*/}
+    if ! cmp -s "$source" "$destination"; then
+        cp "$source" "$destination"
+    fi
+done
+for source in probe/gpgx/*; do
+    [ -f "$source" ] || continue
+    destination=$stage/gpgx/${source##*/}
     if ! cmp -s "$source" "$destination"; then
         cp "$source" "$destination"
     fi
@@ -101,15 +111,87 @@ else
 fi
 nes_state=$tinyusb/lib/retro-go/retro-core/components/nofrendo/nes/state.c
 # ARM926 cannot safely do unaligned 16/32-bit loads from byte buffers.
-sed -e 's/uint8 buffer\[600\];/uint8 buffer[600] __attribute__((aligned(4)));/' \
-    -e 's/swap32(\*((uint32\*)\&buffer\[4\]))/(((uint32)buffer[4] << 24) | ((uint32)buffer[5] << 16) | ((uint32)buffer[6] << 8) | buffer[7])/' \
-    -e 's/swap32(\*((uint32\*)\&buffer\[8\]))/(((uint32)buffer[8] << 24) | ((uint32)buffer[9] << 16) | ((uint32)buffer[10] << 8) | buffer[11])/' \
-    -e 's/swap16(\*((uint16\*)\&buffer\[0x5\]))/(((uint16)buffer[0x5] << 8) | buffer[0x6])/' \
-    -e 's/swap16(\*((uint16\*)\&buffer\[0x4\]))/(((uint16)buffer[0x4] << 8) | buffer[0x5])/' \
-    -e 's/swap16(((uint16\*)buffer)\[i\])/(((uint16)buffer[(i) * 2] << 8) | buffer[(i) * 2 + 1])/' \
-    -e 's/swap16(((uint16\*)buffer)\[4 + i\])/(((uint16)buffer[8 + (i) * 2] << 8) | buffer[8 + (i) * 2 + 1])/' \
-    -e '/MESSAGE_INFO("state_load: Game restored\\n");/i\   machine->cpu->int_pending = false;\n   machine->cpu->jammed = false;\n   machine->cpu->burn_cycles = 0;' \
-    "$nes_state" > "$stage/nes_state.c.tmp"
+# Also save/restore scanline, cycles, and full PPU latch/scroll state (fixes MMC3/Wario's Woods NMI misfire and field corruption on resume).
+python3 - "$nes_state" "$stage/nes_state.c.tmp" <<'PY'
+import sys
+
+src_path, dst_path = sys.argv[1], sys.argv[2]
+with open(src_path, "r", encoding="utf-8") as f:
+    text = f.read()
+
+def replace_all(s, old, new):
+    if old not in s:
+        raise SystemExit(f"nes_state patch target not found: {old[:80]!r}")
+    return s.replace(old, new)
+
+text = replace_all(text, "uint8 buffer[600];", "uint8 buffer[600] __attribute__((aligned(4)));")
+text = replace_all(text, "swap32(*((uint32*)&buffer[4]))", "(((uint32)buffer[4] << 24) | ((uint32)buffer[5] << 16) | ((uint32)buffer[6] << 8) | buffer[7])")
+text = replace_all(text, "swap32(*((uint32*)&buffer[8]))", "(((uint32)buffer[8] << 24) | ((uint32)buffer[9] << 16) | ((uint32)buffer[10] << 8) | buffer[11])")
+text = replace_all(text, "swap16(*((uint16*)&buffer[0x5]))", "(((uint16)buffer[0x5] << 8) | buffer[0x6])")
+text = replace_all(text, "swap16(*((uint16*)&buffer[0x4]))", "(((uint16)buffer[0x4] << 8) | buffer[0x5])")
+text = replace_all(text, "swap16(((uint16*)buffer)[i])", "(((uint16)buffer[(i) * 2] << 8) | buffer[(i) * 2 + 1])")
+text = replace_all(text, "swap16(((uint16*)buffer)[4 + i])", "(((uint16)buffer[8 + (i) * 2] << 8) | buffer[8 + (i) * 2 + 1])")
+
+# Save extended PPU/timing state block (EXT1, 24 bytes) before updating block count.
+save_ext = """   /* Save extended PPU/timing state so resume never misfires VBlank NMI or corrupts scroll */
+   {
+      uint32 ext[6];
+      ext[0] = (uint32)machine->scanline;
+      ext[1] = (uint32)machine->cycles;
+      ext[2] = (uint32)machine->ppu->vaddr;
+      ext[3] = (uint32)machine->ppu->vaddr_latch;
+      ext[4] = ((uint32)machine->ppu->flipflop) |
+               ((uint32)machine->ppu->vdata_latch << 8) |
+               ((uint32)machine->ppu->latch << 16) |
+               ((uint32)machine->ppu->stat << 24);
+      ext[5] = ((uint32)machine->ppu->nametab_base) |
+               ((uint32)(machine->ppu->strikeflag ? 1u : 0u) << 8) |
+               ((uint32)machine->ppu->tile_xofs << 16);
+      _fwrite("EXT1\\x00\\x00\\x00\\x01\\x00\\x00\\x00\\x18", 12);
+      _fwrite(ext, sizeof(ext));
+      numberOfBlocks++;
+   }
+
+   // Update number of blocks"""
+text = replace_all(text, "   // Update number of blocks", save_ext)
+
+# Load EXT1 block and always reset scanline/cycles/CPU pending flags even for older states.
+load_ext = """      else if (memcmp(buffer, "EXT1", 4) == 0 && blockLength == 24)
+      {
+         uint32 ext[6];
+         _fread(ext, sizeof(ext));
+         machine->scanline = (int)ext[0];
+         machine->cycles = (int)ext[1];
+         machine->ppu->vaddr = (int)ext[2];
+         machine->ppu->vaddr_latch = (int)ext[3];
+         machine->ppu->flipflop = (uint8)(ext[4] & 0xFFu);
+         machine->ppu->vdata_latch = (uint8)((ext[4] >> 8) & 0xFFu);
+         machine->ppu->latch = (uint8)((ext[4] >> 16) & 0xFFu);
+         machine->ppu->stat = (uint8)((ext[4] >> 24) & 0xFFu);
+         machine->ppu->nametab_base = (uint8)(ext[5] & 0xFFu);
+         machine->ppu->strikeflag = ((ext[5] >> 8) & 0xFFu) != 0;
+         machine->ppu->tile_xofs = (uint8)((ext[5] >> 16) & 0xFFu);
+      }
+
+      else if (memcmp(buffer, "INFO", 4) == 0)"""
+text = replace_all(text, '      else if (memcmp(buffer, "INFO", 4) == 0)', load_ext)
+
+# Default scanline=0 before loading blocks (nes_reset sets scanline=241 which misfires NMI on resume).
+text = replace_all(
+    text,
+    '   MESSAGE_INFO("state_load: file \'%s\' opened, blocks=%u.\\n", fn, numberOfBlocks);',
+    '   MESSAGE_INFO("state_load: file \'%s\' opened, blocks=%u.\\n", fn, numberOfBlocks);\n   machine->scanline = 0;\n   machine->cycles = 0;',
+)
+
+text = replace_all(
+    text,
+    '   MESSAGE_INFO("state_load: Game restored\\n");',
+    '   machine->cpu->int_pending = false;\n   machine->cpu->jammed = false;\n   machine->cpu->burn_cycles = 0;\n   MESSAGE_INFO("state_load: Game restored\\n");',
+)
+
+with open(dst_path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(text)
+PY
 if cmp -s "$stage/nes_state.c.tmp" "$stage/nes_state.c"; then
     rm "$stage/nes_state.c.tmp"
 else
@@ -854,6 +936,14 @@ if cmp -s "$stage/snes_apu_blargg.c.tmp" "$stage/snes_apu_blargg.c"; then
     rm "$stage/snes_apu_blargg.c.tmp"
 else
     mv "$stage/snes_apu_blargg.c.tmp" "$stage/snes_apu_blargg.c"
+fi
+# ARM926EJ-S cannot do unaligned 32-bit access on stack char extension[4] in loadrom.c.
+sed -e 's/\*(uint32 \*)(extension) &= 0xdfdfdfdf;/extension[0] \&= 0xdf; extension[1] \&= 0xdf; extension[2] \&= 0xdf; extension[3] \&= 0xdf;/' \
+    "$tinyusb/lib/genplusgx/core/loadrom.c" > "$stage/gpgx_loadrom.c.tmp"
+if cmp -s "$stage/gpgx_loadrom.c.tmp" "$stage/gpgx_loadrom.c"; then
+    rm "$stage/gpgx_loadrom.c.tmp"
+else
+    mv "$stage/gpgx_loadrom.c.tmp" "$stage/gpgx_loadrom.c"
 fi
 make -C "$stage" -j "${JOBS:-4}"
 cp "$stage/_build/f1c100s/model-s-probe.bin" build/

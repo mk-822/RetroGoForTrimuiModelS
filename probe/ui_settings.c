@@ -13,6 +13,7 @@ static const char settings_path[] = "0:/RGUIPREF.BIN";
 static const uint32_t magic_v1 = 0x31554752; // RGU1
 static const uint32_t magic_v2 = 0x32554752; // RGU2
 static const uint32_t magic_v3 = 0x33554752; // RGU3
+static const uint32_t magic_v4 = 0x34554752; // RGU4
 
 struct UiSettingsV1 {
     char theme[THEME_NAME_LENGTH];
@@ -23,6 +24,12 @@ struct UiSettingsV2 {
     uint8_t scaling, filter, brightness, volume, variant;
     uint8_t system_scaling[4];
     uint8_t system_filter[4];
+};
+struct UiSettingsV3 {
+    char theme[THEME_NAME_LENGTH];
+    uint8_t scaling, filter, brightness, volume, variant;
+    uint8_t system_scaling[5];
+    uint8_t system_filter[5];
 };
 struct SettingsFileV1 {
     uint32_t magic;
@@ -35,6 +42,11 @@ struct SettingsFileV2 {
     uint32_t crc;
 };
 struct SettingsFileV3 {
+    uint32_t magic;
+    struct UiSettingsV3 prefs;
+    uint32_t crc;
+};
+struct SettingsFileV4 {
     uint32_t magic;
     struct UiSettings prefs;
     uint32_t crc;
@@ -75,7 +87,7 @@ void ui_settings_set_scaling(unsigned value)
 
 void ui_settings_set_filter(unsigned value)
 {
-    uint8_t v = value ? 1u : 0u;
+    uint8_t v = (uint8_t)(value < FILTER_COUNT ? value : FILTER_NEAREST);
     unsigned sys = (unsigned)model_s_game_system();
     if (sys > ROM_NONE && sys < UI_SYSTEM_COUNT) {
         ui_settings.system_filter[sys] = v;
@@ -87,7 +99,7 @@ void ui_settings_set_filter(unsigned value)
 static bool valid_common(const char *theme, uint8_t scaling, uint8_t filter,
                          uint8_t brightness, uint8_t volume, uint8_t variant)
 {
-    return scaling < SCALE_COUNT && filter <= 1 &&
+    return scaling < SCALE_COUNT && filter < FILTER_COUNT &&
            brightness >= 1 && brightness <= UI_BRIGHTNESS_MAX &&
            volume <= UI_VOLUME_MAX && variant >= 1 && variant <= 4 &&
            memchr(theme, 0, THEME_NAME_LENGTH) &&
@@ -104,21 +116,48 @@ void ui_settings_load(void)
             struct SettingsFileV1 v1;
             struct SettingsFileV2 v2;
             struct SettingsFileV3 v3;
+            struct SettingsFileV4 v4;
         } record;
         UINT count = 0;
         if (f_read(&file, &record, sizeof(record), &count) == FR_OK) {
-            if (count == sizeof(record.v3) && record.v3.magic == magic_v3 &&
+            if (count == sizeof(record.v4) && record.v4.magic == magic_v4 &&
+                record.v4.crc == rg_crc32(0, (const uint8_t *)&record.v4, offsetof(struct SettingsFileV4, crc)) &&
+                valid_common(record.v4.prefs.theme, record.v4.prefs.scaling, record.v4.prefs.filter,
+                             record.v4.prefs.brightness, record.v4.prefs.volume, record.v4.prefs.variant)) {
+                bool sys_ok = true;
+                for (unsigned i = 0; i < UI_SYSTEM_COUNT; ++i) {
+                    if (record.v4.prefs.system_scaling[i] >= SCALE_COUNT || record.v4.prefs.system_filter[i] >= FILTER_COUNT) {
+                        sys_ok = false;
+                    }
+                }
+                if (sys_ok) {
+                    ui_settings = record.v4.prefs;
+                }
+            } else if (count == sizeof(record.v3) && record.v3.magic == magic_v3 &&
                 record.v3.crc == rg_crc32(0, (const uint8_t *)&record.v3, offsetof(struct SettingsFileV3, crc)) &&
                 valid_common(record.v3.prefs.theme, record.v3.prefs.scaling, record.v3.prefs.filter,
                              record.v3.prefs.brightness, record.v3.prefs.volume, record.v3.prefs.variant)) {
                 bool sys_ok = true;
-                for (unsigned i = 0; i < UI_SYSTEM_COUNT; ++i) {
+                for (unsigned i = 0; i < 5; ++i) {
                     if (record.v3.prefs.system_scaling[i] >= SCALE_COUNT || record.v3.prefs.system_filter[i] > 1) {
                         sys_ok = false;
                     }
                 }
                 if (sys_ok) {
-                    ui_settings = record.v3.prefs;
+                    memcpy(ui_settings.theme, record.v3.prefs.theme, THEME_NAME_LENGTH);
+                    ui_settings.scaling = record.v3.prefs.scaling;
+                    ui_settings.filter = record.v3.prefs.filter;
+                    ui_settings.brightness = record.v3.prefs.brightness;
+                    ui_settings.volume = record.v3.prefs.volume;
+                    ui_settings.variant = record.v3.prefs.variant;
+                    for (unsigned i = 0; i < 5; ++i) {
+                        ui_settings.system_scaling[i] = record.v3.prefs.system_scaling[i];
+                        ui_settings.system_filter[i] = record.v3.prefs.system_filter[i];
+                    }
+                    for (unsigned i = 5; i < UI_SYSTEM_COUNT; ++i) {
+                        ui_settings.system_scaling[i] = record.v3.prefs.scaling;
+                        ui_settings.system_filter[i] = record.v3.prefs.filter;
+                    }
                 }
             } else if (count == sizeof(record.v2) && record.v2.magic == magic_v2 &&
                        record.v2.crc == rg_crc32(0, (const uint8_t *)&record.v2, offsetof(struct SettingsFileV2, crc)) &&
@@ -172,10 +211,10 @@ bool ui_settings_save(void)
     FIL file;
     bool ok = false;
     if (f_mount(&volume, "0:", 1) == FR_OK && f_open(&file, settings_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
-        struct SettingsFileV3 record = {0};
-        record.magic = magic_v3;
+        struct SettingsFileV4 record = {0};
+        record.magic = magic_v4;
         record.prefs = ui_settings;
-        record.crc = rg_crc32(0, (const uint8_t *)&record, offsetof(struct SettingsFileV3, crc));
+        record.crc = rg_crc32(0, (const uint8_t *)&record, offsetof(struct SettingsFileV4, crc));
         UINT count;
         ok = f_write(&file, &record, sizeof(record), &count) == FR_OK && count == sizeof(record);
         if (f_close(&file) != FR_OK) {

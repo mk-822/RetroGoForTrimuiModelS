@@ -51,7 +51,7 @@ static bool codec_start(void)
            tusb_time_millis_api() - start < 25) {
     }
     // The stock driver leaves HPCOM floating and feeds both output amps directly from the DACs.
-    MMIO32(CODEC + DAC_MIXER) = (1u << 15) | 59u;
+    MMIO32(CODEC + DAC_MIXER) = (1u << 15) | 63u;
     MMIO32(CODEC + DAC_FIFO_CONTROL) = (3u << 29) | (1u << 24) | (3u << 21) |
                                       (15u << 8) | (1u << 6) | 1u;
     MMIO32(CODEC + DAC_CONTROL) = 1u << 31;
@@ -217,7 +217,7 @@ void speaker_pcm_submit(const int16_t *samples, unsigned count)
         count = free_slots;
     }
     for (unsigned i = 0; i < count; ++i) {
-        queue[write++ & (PCM_QUEUE - 1)] = (int16_t)(samples[i] * (int)speaker_volume / 24);
+        queue[write++ & (PCM_QUEUE - 1)] = (int16_t)(((int32_t)samples[i] * (int32_t)speaker_volume) >> 3);
     }
     __asm__ volatile ("" ::: "memory");
     queue_write = write;

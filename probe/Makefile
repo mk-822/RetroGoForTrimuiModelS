@@ -7,12 +7,14 @@ LD_FILE = examples/model-s-probe/f1c200s.ld
 INC += .
 INC += $(TOP)/lib/fatfs/source
 NOFRENDO = lib/retro-go/retro-core/components/nofrendo
-INC += $(TOP)/$(NOFRENDO)
 SNES9X = lib/snes9x2005
 GPSP = lib/gpsp
+GPGX = lib/genplusgx
 RETRO_LIBS = lib/retro-go/components/retro-go/libs
-INC += gnuboy
 SNES9X_INC := -I$(TOP)/$(SNES9X)/source -I$(TOP)/$(SNES9X)/libretro-common/include
+GPGX_INC := -Igpgx -I$(TOP)/$(GPGX)/core -I$(TOP)/$(GPGX)/core/z80 -I$(TOP)/$(GPGX)/core/m68k \
+            -I$(TOP)/$(GPGX)/core/ntsc -I$(TOP)/$(GPGX)/core/sound -I$(TOP)/$(GPGX)/core/sound/minimp3 -I$(TOP)/$(GPGX)/core/input_hw \
+            -I$(TOP)/$(GPGX)/core/cd_hw -I$(TOP)/$(GPGX)/core/cart_hw -I$(TOP)/$(GPGX)/core/cart_hw/svp
 INC += $(TOP)/lib/emu2149
 INC += $(TOP)/$(RETRO_LIBS)/cJSON $(TOP)/$(RETRO_LIBS)/lodepng
 CFLAGS += -ffile-prefix-map=$(TOP)=tinyusb
@@ -20,8 +22,8 @@ SRC_C += main.c usb_descriptors.c model_s_lcd.c model_s_buttons.c display_test.c
 SRC_C += model_s_audio.c model_s_sd.c storage_test.c
 SRC_C += lib/fatfs/source/ff.c lib/fatfs/source/ffunicode.c
 SRC_C += model_s_nes.c map069.c
-SRC_C += model_s_gb.c model_s_snes.c model_s_gba.c model_s_games.c rom_files.c rom_menu.c
-SRC_C += resume.c state_stream.c nes_state.c snes_sa1.c snes_apu_blargg.c
+SRC_C += model_s_gb.c model_s_snes.c model_s_gba.c model_s_md.c model_s_games.c rom_files.c rom_menu.c
+SRC_C += resume.c state_stream.c nes_state.c snes_sa1.c snes_apu_blargg.c gpgx_loadrom.c
 SRC_C += ui_menu.c ui_settings.c ui_theme.c ui_text.c
 SRC_C += usb_file.c sd_expand.c
 SRC_C += $(RETRO_LIBS)/cJSON/cJSON.c $(RETRO_LIBS)/lodepng/lodepng.c
@@ -33,7 +35,8 @@ SNES_CORE := $(filter-out $(SNES9X)/source/apu.c $(SNES9X)/source/soundux.c $(SN
 GPSP_C := $(addprefix $(GPSP)/,main.c gba_memory.c savestate.c input.c sound.c cheats.c serial.c gbp.c rfu.c serial_proto.c cpu_threaded.c)
 GPSP_CC := $(addprefix $(GPSP)/,video.cc cpu.cc)
 GPSP_S := $(addprefix $(GPSP)/,bios_data.S arm/arm_stub.S)
-SRC_C += $(GB_CORE) $(SNES_CORE) $(GPSP_C)
+GPGX_CORE := $(filter-out $(GPGX)/core/loadrom.c $(GPGX)/core/sound/ym3438.c $(GPGX)/core/sound/opll.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(GPGX)/core/*.c $(TOP)/$(GPGX)/core/z80/*.c $(TOP)/$(GPGX)/core/m68k/*.c $(TOP)/$(GPGX)/core/ntsc/*.c $(TOP)/$(GPGX)/core/sound/*.c $(TOP)/$(GPGX)/core/input_hw/*.c $(TOP)/$(GPGX)/core/cd_hw/*.c $(TOP)/$(GPGX)/core/cart_hw/*.c $(TOP)/$(GPGX)/core/cart_hw/svp/*.c)))
+SRC_C += $(GB_CORE) $(SNES_CORE) $(GPSP_C) $(GPGX_CORE)
 SRC_S += fel.S jfdot12x10.S $(GPSP_S)
 OBJ += $(addprefix $(BUILD)/obj/,$(GPSP_CC:.cc=.o))
 
@@ -57,12 +60,13 @@ $(BUILD)/obj/jfdot12x10_asm.o: jfdot12x10.bin
 $(BUILD)/obj/model_s_sd.o $(BUILD)/obj/storage_test.o $(BUILD)/obj/rom_files.o $(BUILD)/obj/rom_menu.o $(BUILD)/obj/resume.o \
 $(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/usb_file.o $(BUILD)/obj/sd_expand.o \
 $(BUILD)/obj/lib/fatfs/source/ff.o $(BUILD)/obj/lib/fatfs/source/ffunicode.o: CFLAGS += -include ffconf.h
-$(addprefix $(BUILD)/obj/,$(NES_CORE:.c=.o)): CFLAGS += -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format
+$(addprefix $(BUILD)/obj/,$(NES_CORE:.c=.o)): CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format
 # Nofrendo selects its bytewise reads with this define. Only the CPU uses it here.
 $(BUILD)/obj/$(NOFRENDO)/nes/cpu.o: CFLAGS += -DIS_BIG_ENDIAN
-$(BUILD)/obj/model_s_nes.o $(BUILD)/obj/map069.o: CFLAGS += -DRETRO_GO -O3
+$(BUILD)/obj/model_s_nes.o $(BUILD)/obj/map069.o: CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3
 $(BUILD)/obj/lib/emu2149/emu2149.o: CFLAGS += -O3 -Wno-error
-$(addprefix $(BUILD)/obj/,$(GB_CORE:.c=.o)): CFLAGS += -DRETRO_GO -O3 -Wno-error -Wno-format
+$(addprefix $(BUILD)/obj/,$(GB_CORE:.c=.o)): CFLAGS += -Ignuboy -DRETRO_GO -O3 -Wno-error -Wno-format
+$(BUILD)/obj/model_s_gb.o: CFLAGS += -Ignuboy -O3
 $(BUILD)/obj/model_s_lcd.o: CFLAGS += -O3
 # The lookup table clamps underflow separately for all three RGB565 channels.
 $(addprefix $(BUILD)/obj/,$(SNES_CORE:.c=.o)) $(BUILD)/obj/snes_sa1.o: CFLAGS += $(SNES9X_INC) -DUSE_BLARGG_APU -DLOAD_FROM_MEMORY -DRIGHTSHIFT_IS_SAR -O3 -fomit-frame-pointer -funroll-loops -Wno-error -Wno-format
@@ -72,7 +76,13 @@ $(addprefix $(BUILD)/obj/,$(GPSP_C:.c=.o)): CFLAGS += $(GPSP_FLAGS)
 $(BUILD)/obj/model_s_gba.o: CFLAGS += $(GPSP_FLAGS) -include ffconf.h -DREDIRECT_STATE_STREAM -include state_stream.h
 $(BUILD)/obj/$(GPSP)/bios_data_asm.o: ASFLAGS += -Wa,-I$(TOP)/$(GPSP)
 $(BUILD)/obj/$(GPSP)/arm/arm_stub_asm.o: ASFLAGS += $(GPSP_FLAGS)
-$(BUILD)/obj/nes_state.o: CFLAGS += -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format -I$(TOP)/$(NOFRENDO)/nes -DREDIRECT_STATE_STREAM -include state_stream.h
+GPGX_FLAGS := $(GPGX_INC) -DLSB_FIRST -DALIGN_LONG -DUSE_16BPP_RENDERING -DUSE_DYNAMIC_ALLOC \
+              -DMAXROMSIZE=10485760 -O3 -fomit-frame-pointer -Wno-error -Wno-format \
+              -Wno-unused-variable -Wno-unused-function -Wno-sign-compare -Wno-missing-prototypes \
+              -Wno-strict-prototypes -Wno-cast-align -Wno-cast-qual -Wno-shadow -Wno-undef
+$(addprefix $(BUILD)/obj/,$(GPGX_CORE:.c=.o)) $(BUILD)/obj/gpgx_loadrom.o: CFLAGS += $(GPGX_FLAGS)
+$(BUILD)/obj/model_s_md.o: CFLAGS += $(GPGX_FLAGS) -DREDIRECT_STATE_STREAM -include state_stream.h
+$(BUILD)/obj/nes_state.o: CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format -I$(TOP)/$(NOFRENDO)/nes -DREDIRECT_STATE_STREAM -include state_stream.h
 $(BUILD)/obj/gnuboy/gnuboy.o: CFLAGS += -DREDIRECT_STATE_STREAM -include state_stream.h
 $(BUILD)/obj/$(RETRO_LIBS)/lodepng/lodepng.o: CFLAGS += -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_DISK -Wno-error
 $(BUILD)/obj/$(RETRO_LIBS)/cJSON/cJSON.o: CFLAGS += -Wno-float-equal

@@ -4,6 +4,7 @@
 #include "model_s_gb.h"
 #include "model_s_snes.h"
 #include "model_s_gba.h"
+#include "model_s_md.h"
 #include "rom_files.h"
 #include "resume.h"
 
@@ -22,14 +23,16 @@ static const struct GameCore cores[] = {
     [ROM_NES] = {model_s_nes_start, model_s_nes_poll, model_s_nes_status, model_s_nes_stop, model_s_nes_state, model_s_nes_save_sram},
     [ROM_GB] = {model_s_gb_start, model_s_gb_poll, model_s_gb_status, model_s_gb_stop, model_s_gb_state, model_s_gb_save_sram},
     [ROM_SNES] = {model_s_snes_start, model_s_snes_poll, model_s_snes_status, model_s_snes_stop, model_s_snes_state, model_s_snes_save_sram},
-    [ROM_GBA] = {model_s_gba_start, model_s_gba_poll, model_s_gba_status, model_s_gba_stop, model_s_gba_state, model_s_gba_save_sram}
+    [ROM_GBA] = {model_s_gba_start, model_s_gba_poll, model_s_gba_status, model_s_gba_stop, model_s_gba_state, model_s_gba_save_sram},
+    [ROM_GG] = {model_s_md_start, model_s_md_poll, model_s_md_status, model_s_md_stop, model_s_md_state, model_s_md_save_sram},
+    [ROM_MD] = {model_s_md_start, model_s_md_poll, model_s_md_status, model_s_md_stop, model_s_md_state, model_s_md_save_sram}
 };
 static enum RomSystem current;
 
 bool model_s_game_start(const char *path, char *reply, size_t size)
 {
     enum RomSystem system = rom_system(path);
-    if (system == ROM_NONE) {
+    if (system == ROM_NONE || !cores[system].start) {
         snprintf(reply, size, "game=error extension\r\n");
         return false;
     }

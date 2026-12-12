@@ -19,6 +19,7 @@ bool resume_save_ok(void);
 bool resume_load_current(void);
 bool resume_reload_current(void);
 bool resume_restart_current(void);
+bool resume_last_path(char *out, size_t size);
 void resume_status(char *reply, size_t size);
 
 #endif

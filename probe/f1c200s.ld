@@ -10,8 +10,10 @@ STACK_SRV_SIZE = 0x40000;
 
 MEMORY
 {
-	ram  : org = 0x80000000, len = 8M
-	heap : org = 0x80800000, len = 48M
+	ram     : org = 0x80000000, len = 8M
+	/* 0x80800000..0x80800fff is reserved for SD_BOOT_INFO written by SPL */
+	bss_ram : org = 0x80801000, len = 12M
+	heap    : org = 0x81401000, len = 43M
 }
 
 SECTIONS
@@ -79,7 +81,7 @@ SECTIONS
 		PROVIDE (__extab_end = .);
 	} > ram
 
-	.bss ALIGN(8) (NOLOAD) :
+	.bss ORIGIN(bss_ram) (NOLOAD) :
 	{
 		PROVIDE(__bss_start = .);
 		*(.bss*)
@@ -87,7 +89,7 @@ SECTIONS
 		*(COMMON)
 		. = ALIGN(8);
 		PROVIDE(__bss_end = .);
-	} > ram
+	} > bss_ram
 
 	.stack ALIGN(8) (NOLOAD) :
 	{
@@ -113,7 +115,7 @@ SECTIONS
 		PROVIDE(__stack_srv_end = .);
 		. = ALIGN(8);
 		PROVIDE(__stack_end = .);
-	} > ram
+	} > bss_ram
 
 	.heap ALIGN(8) (NOLOAD) :
 	{

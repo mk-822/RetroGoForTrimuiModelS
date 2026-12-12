@@ -368,6 +368,58 @@ static unsigned minimum(unsigned a, unsigned b)
     return a < b ? a : b;
 }
 
+static void render_scaled_row(uint16_t *dest, const void *source, unsigned src_y, unsigned pitch,
+                              unsigned src_left, unsigned src_width, unsigned w,
+                              bool h_filter, bool fast_256_320,
+                              const uint16_t *mapped_x, const uint8_t *weights,
+                              const uint16_t *pal565)
+{
+    if (pal565) {
+        const uint8_t *row = (const uint8_t *)source + src_y * pitch;
+        if (!h_filter) {
+            if (w == src_width) {
+                const uint8_t *src = row + src_left;
+                for (unsigned x = 0; x < w; ++x) {
+                    dest[x] = pal565[src[x]];
+                }
+            } else {
+                for (unsigned x = 0; x < w; ++x) {
+                    dest[x] = pal565[row[mapped_x[x]]];
+                }
+            }
+        } else if (fast_256_320) {
+            scale_row_256_to_320_filter_indexed(dest, row, pal565);
+        } else {
+            for (unsigned x = 0; x < w; ++x) {
+                unsigned col = mapped_x[x];
+                unsigned wt = weights[x];
+                uint16_t a = pal565[row[col]];
+                dest[x] = wt ? blend565_q4(a, pal565[row[col + 1]], wt) : a;
+            }
+        }
+    } else {
+        const uint16_t *row = (const uint16_t *)source + src_y * pitch;
+        if (!h_filter) {
+            if (w == src_width) {
+                memcpy(dest, row + src_left, w * sizeof(*dest));
+            } else {
+                for (unsigned x = 0; x < w; ++x) {
+                    dest[x] = row[mapped_x[x]];
+                }
+            }
+        } else if (fast_256_320) {
+            scale_row_256_to_320_filter_rgb565(dest, row);
+        } else {
+            for (unsigned x = 0; x < w; ++x) {
+                unsigned col = mapped_x[x];
+                unsigned wt = weights[x];
+                uint16_t a = row[col];
+                dest[x] = wt ? blend565_q4(a, row[col + 1], wt) : a;
+            }
+        }
+    }
+}
+
 static void present_game(const void *source, unsigned width, unsigned height, unsigned pitch,
                          const uint32_t *palette)
 {
@@ -398,8 +450,10 @@ static void present_game(const void *source, unsigned width, unsigned height, un
     unsigned top = (LCD_HEIGHT - h) / 2;
     uint16_t mapped_x[LCD_WIDTH];
     uint8_t weights[LCD_WIDTH];
-    bool filter = ui_settings_filter() && w != src_width && mode != SCALE_INTEGER;
-    bool fast_256_320 = filter && src_width == 256u && w == 320u && src_left == 0u;
+    unsigned filter_mode = ui_settings_filter();
+    bool h_filter = (filter_mode != FILTER_NEAREST) && w != src_width && mode != SCALE_INTEGER;
+    bool v_filter = (filter_mode == FILTER_BILINEAR) && h != src_height && mode != SCALE_INTEGER;
+    bool fast_256_320 = h_filter && src_width == 256u && w == 320u && src_left == 0u;
     if (!fast_256_320) {
         for (unsigned x = 0; x < w; ++x) {
             unsigned step = x * src_width * 16 / w;
@@ -413,73 +467,78 @@ static void present_game(const void *source, unsigned width, unsigned height, un
         }
     }
     uint16_t pal565[256];
+    const uint16_t *pal_ptr = NULL;
     if (palette) {
         for (unsigned i = 0; i < 256; ++i) {
             pal565[i] = xrgb8888_to_rgb565(palette[i]);
         }
+        pal_ptr = pal565;
     }
     uint16_t *pixels = (uint16_t *)framebuffer[drawing];
     if (top) {
         memset(pixels, 0, top * LCD_WIDTH * sizeof(*pixels));
     }
     unsigned right = LCD_WIDTH - left - w;
-    unsigned prev_src_y = UINT32_MAX;
-    for (unsigned y = 0; y < h; ++y) {
-        unsigned src_y = src_top + y * src_height / h;
-        uint16_t *dest = pixels + (y + top) * LCD_WIDTH + left;
-        if (left) {
-            memset(dest - left, 0, left * sizeof(*dest));
-        }
-        if (src_y == prev_src_y) {
-            memcpy(dest, dest - LCD_WIDTH, w * sizeof(*dest));
-        } else if (palette) {
-            const uint8_t *row = (const uint8_t *)source + src_y * pitch;
-            if (!filter) {
-                if (w == src_width) {
-                    const uint8_t *src = row + src_left;
-                    for (unsigned x = 0; x < w; ++x) {
-                        dest[x] = pal565[src[x]];
-                    }
-                } else {
-                    for (unsigned x = 0; x < w; ++x) {
-                        dest[x] = pal565[row[mapped_x[x]]];
-                    }
-                }
-            } else if (fast_256_320) {
-                scale_row_256_to_320_filter_indexed(dest, row, pal565);
+    if (v_filter) {
+        static uint16_t row_cache[2][LCD_WIDTH];
+        unsigned cache_y[2] = {UINT32_MAX, UINT32_MAX};
+        for (unsigned y = 0; y < h; ++y) {
+            unsigned step_y = y * src_height * 16u / h;
+            unsigned sy0 = src_top + (step_y >> 4);
+            unsigned wy = (sy0 + 1u < src_top + src_height) ? (((step_y & 15u) + 2u) >> 2) : 0u;
+            if (wy >= 4u) {
+                ++sy0;
+                wy = 0u;
+            }
+            uint16_t *dest = pixels + (y + top) * LCD_WIDTH + left;
+            if (left) {
+                memset(dest - left, 0, left * sizeof(*dest));
+            }
+            unsigned s0 = sy0 & 1u;
+            if (cache_y[s0] != sy0) {
+                render_scaled_row(row_cache[s0], source, sy0, pitch, src_left, src_width, w,
+                                  h_filter, fast_256_320, mapped_x, weights, pal_ptr);
+                cache_y[s0] = sy0;
+            }
+            if (!wy) {
+                memcpy(dest, row_cache[s0], w * sizeof(*dest));
             } else {
+                unsigned sy1 = sy0 + 1u;
+                unsigned s1 = sy1 & 1u;
+                if (cache_y[s1] != sy1) {
+                    render_scaled_row(row_cache[s1], source, sy1, pitch, src_left, src_width, w,
+                                      h_filter, fast_256_320, mapped_x, weights, pal_ptr);
+                    cache_y[s1] = sy1;
+                }
+                const uint16_t *r0 = row_cache[s0];
+                const uint16_t *r1 = row_cache[s1];
                 for (unsigned x = 0; x < w; ++x) {
-                    unsigned col = mapped_x[x];
-                    unsigned wt = weights[x];
-                    uint16_t a = pal565[row[col]];
-                    dest[x] = wt ? blend565_q4(a, pal565[row[col + 1]], wt) : a;
+                    dest[x] = blend565_q4(r0[x], r1[x], wy);
                 }
             }
-        } else {
-            const uint16_t *row = (const uint16_t *)source + src_y * pitch;
-            if (!filter) {
-                if (w == src_width) {
-                    memcpy(dest, row + src_left, w * sizeof(*dest));
-                } else {
-                    for (unsigned x = 0; x < w; ++x) {
-                        dest[x] = row[mapped_x[x]];
-                    }
-                }
-            } else if (fast_256_320) {
-                scale_row_256_to_320_filter_rgb565(dest, row);
-            } else {
-                for (unsigned x = 0; x < w; ++x) {
-                    unsigned col = mapped_x[x];
-                    unsigned wt = weights[x];
-                    uint16_t a = row[col];
-                    dest[x] = wt ? blend565_q4(a, row[col + 1], wt) : a;
-                }
+            if (right) {
+                memset(dest + w, 0, right * sizeof(*dest));
             }
         }
-        if (right) {
-            memset(dest + w, 0, right * sizeof(*dest));
+    } else {
+        unsigned prev_src_y = UINT32_MAX;
+        for (unsigned y = 0; y < h; ++y) {
+            unsigned src_y = src_top + y * src_height / h;
+            uint16_t *dest = pixels + (y + top) * LCD_WIDTH + left;
+            if (left) {
+                memset(dest - left, 0, left * sizeof(*dest));
+            }
+            if (src_y == prev_src_y) {
+                memcpy(dest, dest - LCD_WIDTH, w * sizeof(*dest));
+            } else {
+                render_scaled_row(dest, source, src_y, pitch, src_left, src_width, w,
+                                  h_filter, fast_256_320, mapped_x, weights, pal_ptr);
+            }
+            if (right) {
+                memset(dest + w, 0, right * sizeof(*dest));
+            }
+            prev_src_y = src_y;
         }
-        prev_src_y = src_y;
     }
     unsigned bottom = top + h;
     if (bottom < LCD_HEIGHT) {

@@ -36,6 +36,9 @@ static const struct {
     {"gba", NULL, "GAME BOY ADVANCE"},
     {"nes", "fc", "NES"},
     {"snes", "sfc", "SUPER NES"},
+    {"gg", NULL, "GAME GEAR"},
+    {"sms", NULL, "MASTER SYSTEM"},
+    {"md", "gen", "MEGA DRIVE"},
     {"", NULL, "ALL FOLDERS"},
 };
 enum { SYSTEM_COUNT = sizeof(systems) / sizeof(systems[0]) };
@@ -130,7 +133,7 @@ void rom_menu_draw(void)
     lcd_present();
 }
 
-static void scan(void)
+static void scan_select(const char *select_name)
 {
     opened = true;
     static FATFS volume;
@@ -173,14 +176,47 @@ static void scan(void)
             snprintf(message, sizeof(message), "DIRECTORY READ FAILED");
         }
         qsort(entries, entry_count, sizeof(entries[0]), compare_entries);
+        if (select_name && select_name[0]) {
+            for (unsigned i = 0; i < entry_count; ++i) {
+                if (strcasecmp(entries[i].name, select_name) == 0) {
+                    cursor = i;
+                    if (cursor >= MENU_ROWS) {
+                        first_row = cursor - MENU_ROWS + 1;
+                    }
+                    break;
+                }
+            }
+        }
     }
     f_mount(NULL, "0:", 0);
     rom_menu_draw();
 }
 
+static void scan(void)
+{
+    scan_select(NULL);
+}
+
+static void restore_last_selection(void)
+{
+    char last[ROM_PATH_SIZE];
+    if (resume_last_path(last, sizeof(last)) && strncmp(last, root, strlen(root)) == 0) {
+        char *slash = strrchr(last, '/');
+        if (slash && slash > last + strlen(root) - 1) {
+            *slash = 0;
+            const char *name = slash + 1;
+            snprintf(directory, sizeof(directory), "%s", last);
+            browse_folders = true;
+            scan_select(name);
+            return;
+        }
+    }
+    scan();
+}
+
 void rom_menu_open(void)
 {
-    scan();
+    restore_last_selection();
 }
 
 void rom_menu_return(void)
@@ -188,7 +224,7 @@ void rom_menu_return(void)
     if (opened) {
         rom_menu_draw();
     } else {
-        scan();
+        restore_last_selection();
     }
 }
 
@@ -233,8 +269,13 @@ void rom_menu_press(uint16_t pressed)
     if (pressed & (1u << BUTTON_SELECT)) {
         scan();
     } else if ((pressed & (1u << BUTTON_B)) && strlen(directory) > strlen(root)) {
-        *strrchr(directory, '/') = 0;
-        scan();
+        char child[ROM_PATH_SIZE] = "";
+        char *slash = strrchr(directory, '/');
+        if (slash) {
+            snprintf(child, sizeof(child), "%s", slash + 1);
+            *slash = 0;
+        }
+        scan_select(child);
     } else if ((pressed & (1u << BUTTON_B)) && browse_folders && strcasecmp(ui_settings.theme, "default") == 0) {
         browse_folders = false;
         rom_menu_draw();

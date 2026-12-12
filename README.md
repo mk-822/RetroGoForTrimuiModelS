@@ -12,6 +12,8 @@ Linux を介さず microSD から直接起動することで、電源投入か�
   | `.gb`、`.gbc` | Game Boy / Color | Retro-Go Gnuboy | `.srm` バッテリーセーブ対応 |
   | `.sfc`、`.smc` | Super NES / SFC | `libretro/snes9x2005` | Blargg APU（ゲーム別 `Fast 16k` / `Accurate 16k` / `Accurate 32k` 切替対応）・SA-1 / SPC7110 / SuperFX / S-DD1 / DSP1-4 / C4 / S-RTC・HiROMデインターリーブ対応 |
   | `.gba` | Game Boy Advance | `libretro/gpsp` | ARMv5TE (ARM926EJ-S) dynarec 有効、最大 32 MB ROM 全量 RAM 展開、内蔵オープンソース BIOS（外部 `gba_bios.bin` 自動優先） |
+  | `.gg`、`.sms` | Game Gear / Master System | `libretro/Genesis-Plus-GX` | 160×144 / 256×192 ネイティブ RGB565、YM2413 FM 音源、`.srm` バッテリーセーブ対応 |
+  | `.md`、`.gen`、`.smd` | Mega Drive / Genesis | `libretro/Genesis-Plus-GX` | 6 ボタンパッド、YM2612 + PSG（モノラル Blip Buffer）、`.srm` バッテリーセーブ対応 |
 
 - **高速化・64 MB RAM 活用**
   - CPU 720 MHz 駆動、64 MB MMU マッピング + 48 MB ヒープ。
@@ -26,7 +28,8 @@ Linux を介さず microSD から直接起動することで、電源投入か�
 
 - **UI・フォント・機種別設定**
   - 等倍表示のゲーム内メニューと、`JF-Dot-k12x10` ベースの日本語・英字ビットマップフォントを採用。
-  - スケーリング設定（`Auto` / `Native` / `Fit` / `Full` / `Integer` / `Aspect`）および横方向フィルタをプラットフォームごとに個別保存します（`0:/RGUIPREF.BIN`）。
+  - スケーリング設定（`Auto` / `Native` / `Fit` / `Full` / `Integer` / `Aspect`）およびフィルタ（`Nearest` / `Horizontal` / `Bilinear` 縦横補間）をプラットフォームごとに個別保存します（`0:/RGUIPREF.BIN`）。
+  - ランチャーに戻ったときや起動時に、最後に選択・プレイしていたフォルダとゲームにカーソルを自動復元します。
   - SNES ゲーム中は `Options → SNES Sound` で `Fast 16k` / `Accurate 16k` / `Accurate 32k` を切り替えられ、ROM ごとに自動保存されます（`0:/RGSNDSP.BIN`）。
   - `Aspect` モードでは縦方向を伸ばさず 4:3 アスペクト比（偶数幅丸め、SNES は 300×224）で表示します。
 
@@ -96,6 +99,8 @@ SPL（`model-s-spl.bin`）は最大 8 MiB のペイロードに対応してい�
 - `/Roms/gb/`, `/Roms/gbc/` — GB / GBC ROM (`.gb`, `.gbc`)
 - `/Roms/snes/` (または `sfc`) — SNES ROM (`.sfc`, `.smc`)
 - `/Roms/gba/` — GBA ROM (`.gba`)
+- `/Roms/gg/`, `/Roms/sms/` — Game Gear / Master System ROM (`.gg`, `.sms`)
+- `/Roms/md/` — Mega Drive / Genesis ROM (`.md`, `.gen`, `.smd`)
 - `/bios/gba_bios.bin` (任意) — 実機 GBA BIOS（未配置時は内蔵のオープンソース BIOS を自動使用）
 - `/retro-go/themes/<テーマ名>/` (任意) — [Retro-Go 互換テーマ](https://github.com/ducalex/retro-go/blob/master/THEMING.md)
 
@@ -105,18 +110,20 @@ SPL（`model-s-spl.bin`）は最大 8 MiB のペイロードに対応してい�
 - **ゲーム中**:
   - `MENU` — ゲーム内メニューを開く（開くと同時に非同期セーブ開始）
   - GBA の `X` / `Y` — Turbo A / Turbo B
+  - Mega Drive の 6 ボタン配置 — `Y=A`、`B=B`、`A=C`、`L=X`、`X=Y`、`R=Z`、`START=START`、`SELECT=MODE`
   - `L + R + MENU` — FEL モードへ復帰
 
 ## ライセンス・謝辞
 
 本プロジェクトは **GNU General Public License v2.0 ([LICENSE](LICENSE))** の下で公開されています（静的リンクする `Retro-Go` / `Nofrendo` / `Gnuboy` / `gpSP` の GPL-2.0 に準拠）。
 
-なお、ビルド時に組み込まれる `libretro/snes9x2005` には **Snes9x の非商用ライセンス条項** が含まれます。配布バイナリ（リリースアセット）は個人・非商用利用の範囲でご利用ください。
+なお、ビルド時に組み込まれる `libretro/snes9x2005` および `libretro/Genesis-Plus-GX` には **非商用ライセンス条項** が含まれます。配布バイナリ（リリースアセット）は個人・非商用利用の範囲でご利用ください。
 
 本プロジェクトは以下のオープンソースプロジェクトの成果物を利用しています：
 - [Retro-Go](https://github.com/ducalex/retro-go) (Nofrendo / Gnuboy / UI テーマ仕様 — GPL-2.0)
 - [libretro/snes9x2005](https://github.com/libretro/snes9x2005) (Snes9x Non-Commercial / GPL-2.0 / MIT)
 - [libretro/gpsp](https://github.com/libretro/gpsp) (内蔵 Open GBA BIOS 含む — GPL-2.0)
+- [libretro/Genesis-Plus-GX](https://github.com/libretro/Genesis-Plus-GX) (Non-Commercial / GPL-2.0)
 - [TinyUSB](https://github.com/hathach/tinyusb) (MIT) & [allwinner_driver](https://github.com/hathach/allwinner_driver)
 - [FatFs](https://github.com/abbrev/fatfs) (FatFs License) & [emu2149](https://github.com/digital-sound-antiques/emu2149) (MIT)
 - [XBoot TRIMUI ボード設定](https://github.com/xboot/xboot/tree/main/src/arch/arm32/mach-trimui) (MIT)

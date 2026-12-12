@@ -28,6 +28,7 @@ static const char *const snes_option_items[] = {
     "Scaling", "Filter", "Brightness", "Volume", "Theme", "Color variant", "SNES Sound", "Back"
 };
 static const char *const scaling_names[] = {"Auto", "Native", "Fit", "Full", "Integer", "Aspect"};
+static const char *const filter_names[] = {"Nearest", "Horizontal", "Bilinear"};
 static uint32_t scene[LCD_WIDTH * LCD_HEIGHT];
 static enum MenuPage page;
 static unsigned cursor;
@@ -53,7 +54,7 @@ static const char *option_value(unsigned row, char *buffer, size_t size)
 {
     switch (row) {
         case SCALING: return scaling_names[ui_settings_scaling()];
-        case FILTER: return ui_settings_filter() ? "Horizontal" : "Nearest";
+        case FILTER: return filter_names[ui_settings_filter() < FILTER_COUNT ? ui_settings_filter() : 0u];
         case THEME: return ui_settings.theme;
         case BRIGHTNESS: snprintf(buffer, size, "%u/%u", ui_settings.brightness, UI_BRIGHTNESS_MAX); break;
         case VOLUME: snprintf(buffer, size, "%u/%u", ui_settings.volume, UI_VOLUME_MAX); break;
@@ -86,6 +87,8 @@ static void draw(void)
             case ROM_GB: title = "OPTIONS (GB/GBC)"; break;
             case ROM_SNES: title = "OPTIONS (SNES)"; break;
             case ROM_GBA: title = "OPTIONS (GBA)"; break;
+            case ROM_GG: title = "OPTIONS (GG/SMS)"; break;
+            case ROM_MD: title = "OPTIONS (MD/GEN)"; break;
             default: title = "OPTIONS"; break;
         }
     } else if (page == RESET_CONFIRM) {
@@ -225,7 +228,7 @@ static void change_option(int direction)
 {
     switch (cursor) {
         case SCALING: ui_settings_set_scaling(cycle(ui_settings_scaling(), SCALE_COUNT, direction)); break;
-        case FILTER: ui_settings_set_filter(ui_settings_filter() ^ 1u); break;
+        case FILTER: ui_settings_set_filter(cycle(ui_settings_filter(), FILTER_COUNT, direction)); break;
         case BRIGHTNESS: ui_settings.brightness = cycle(ui_settings.brightness - 1, UI_BRIGHTNESS_MAX, direction) + 1; break;
         case VOLUME: ui_settings.volume = cycle(ui_settings.volume, UI_VOLUME_MAX + 1, direction); break;
         case THEME: ui_theme_choose(direction); break;

@@ -398,8 +398,8 @@ void model_s_snes_poll(uint16_t buttons)
         }
     }
     input_seen |= pad;
-    bool behind = (lag >= 16) || (queued < (count / 2u) && frames > 4u);
-    if ((behind || lcd_frame_pending()) && skipped_frames < 2u) {
+    bool behind = (lag >= 28) || (queued < (count / 4u) && frames > 8u);
+    if (behind && skipped_frames < 2u) {
         IPPU.RenderThisFrame = false;
         ++skipped_frames;
     } else {
@@ -410,6 +410,7 @@ void model_s_snes_poll(uint16_t buttons)
     S9xMainLoop();
     snes_audio_callback();
     if (draw && GFX.Screen) {
+        lcd_poll();
         unsigned width = (unsigned)IPPU.RenderedScreenWidth;
         unsigned height = (unsigned)IPPU.RenderedScreenHeight;
         unsigned pitch = GFX.Pitch >> 1;

@@ -43,6 +43,12 @@ enum RomSystem rom_system(const char *name)
     if (strcmp(lower, ".gba") == 0) {
         return ROM_GBA;
     }
+    if (strcmp(lower, ".gg") == 0 || strcmp(lower, ".sms") == 0) {
+        return ROM_GG;
+    }
+    if (strcmp(lower, ".md") == 0 || strcmp(lower, ".gen") == 0 || strcmp(lower, ".smd") == 0) {
+        return ROM_MD;
+    }
     return ROM_NONE;
 }
 

@@ -60,6 +60,9 @@ static void create_default_dirs(void)
         "0:/Roms/gbc",
         "0:/Roms/snes",
         "0:/Roms/gba",
+        "0:/Roms/gg",
+        "0:/Roms/sms",
+        "0:/Roms/md",
         "0:/bios",
     };
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {

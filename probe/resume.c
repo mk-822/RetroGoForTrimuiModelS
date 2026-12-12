@@ -445,6 +445,37 @@ bool resume_restart_current(void)
     return model_s_game_start(path, reply, sizeof(reply));
 }
 
+bool resume_last_path(char *out, size_t size)
+{
+    if (!out || !size) {
+        return false;
+    }
+    if (game_path[0]) {
+        snprintf(out, size, "%s", game_path);
+        return true;
+    }
+    resume_drain();
+    if (f_mount(&volume, "0:", 1) != FR_OK) {
+        f_mount(NULL, "0:", 0);
+        return false;
+    }
+    struct Snapshot best = {0};
+    bool found = false;
+    for (unsigned i = 0; i < 2; ++i) {
+        struct Snapshot header = {0};
+        if (load_slot(i, &header, false) && (!found || header.generation > best.generation)) {
+            best = header;
+            found = true;
+        }
+    }
+    f_mount(NULL, "0:", 0);
+    if (!found || !best.path[0]) {
+        return false;
+    }
+    snprintf(out, size, "%s", best.path);
+    return true;
+}
+
 void resume_status(char *reply, size_t size)
 {
     snprintf(reply, size, "resume=%s generation=%lu bytes=%lu ms=%lu restored=%u irq=%08lx\r\n",
