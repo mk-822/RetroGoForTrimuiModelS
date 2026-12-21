@@ -21,7 +21,12 @@ arm-none-eabi-gcc -mcpu=arm926ej-s -marm -Os -ffreestanding -ffunction-sections 
     -o "$stage/model-s-spl.elf"
 arm-none-eabi-objcopy -O binary "$stage/model-s-spl.elf" "$stage/model-s-spl.bin"
 
-python3 - "$stage" <<'PY'
+payload=build/model-s-probe.bin
+if [ "${LZ4:-1}" = 1 ]; then
+    sh sd-boot/pack.sh
+    payload="$stage/packed.bin"
+fi
+python3 - "$stage" "$payload" <<'PY'
 import pathlib
 import struct
 import sys
@@ -39,7 +44,7 @@ checksum = sum(word for (word,) in struct.iter_unpack("<I", spl)) & 0xFFFFFFFF
 struct.pack_into("<I", spl, 12, checksum)
 spl_path.write_bytes(spl)
 
-image = pathlib.Path("build/model-s-probe.bin").read_bytes()
+image = pathlib.Path(sys.argv[2]).read_bytes()
 if not 0 < len(image) <= 8 * 1024 * 1024:
     raise SystemExit("Retro-Go payload does not fit in DRAM image region")
 retrogo_bin = struct.pack("<4sII", b"RTGO", len(image), zlib.crc32(image)) + image

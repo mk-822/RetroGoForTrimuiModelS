@@ -6,7 +6,6 @@
 #include "rom_files.h"
 #include "rg_system.h"
 #include "snes9x_port.h"
-#include "tusb.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,8 +32,8 @@ static int16_t mono_out[APU_STEREO_CAP / 4];
 static bool have_carry;
 static int32_t carry_lr;
 static unsigned skipped_frames;
-static uint32_t frame_due_ms;
-static uint32_t frame_accum;
+static uint32_t rendered_ticks, skipped_ticks, blit_ticks, replaced;
+static uint32_t audible_samples;
 static char sram_rom_path[ROM_PATH_SIZE];
 static uint32_t sram_saved_crc;
 static uint16_t pad, input_seen;
@@ -183,7 +182,9 @@ static void snes_audio_callback(void)
                 carry_lr = lr;
                 have_carry = true;
             } else {
-                mono_out[out_n++] = (int16_t)((carry_lr + lr) >> 2);
+                int sample = (carry_lr + lr) >> 2;
+                mono_out[out_n++] = (int16_t)sample;
+                audible_samples += (unsigned)(sample + 10) > 20u;
                 have_carry = false;
             }
         }
@@ -361,8 +362,8 @@ bool model_s_snes_start(const char *path, char *reply, size_t size)
     have_carry = false;
     carry_lr = 0;
     skipped_frames = 0;
-    frame_due_ms = tusb_time_millis_api();
-    frame_accum = 0;
+    rendered_ticks = skipped_ticks = blit_ticks = replaced = 0;
+    audible_samples = 0;
     snprintf(reply, size, "game=ok system=SNES crc=%08lx hz=%d\r\n",
              (unsigned long)crc, (int)Memory.ROMFramesPerSecond);
     return true;
@@ -379,17 +380,12 @@ void model_s_snes_poll(uint16_t buttons)
         [BUTTON_START] = SNES_START_MASK, [BUTTON_SELECT] = SNES_SELECT_MASK,
     };
     unsigned fps = Memory.ROMFramesPerSecond == 50 ? 50u : 60u;
-    unsigned count = fps == 50u ? 320u : 266u;
+    unsigned count = SPEAKER_SAMPLE_RATE / fps;
     unsigned queued = speaker_pcm_queued();
-    if (queued >= 3u * count) {
+    // The half-frame margin covers short bursts during scene transitions.
+    unsigned margin = count / 2u;
+    if (queued >= 3u * count + margin) {
         return;
-    }
-    uint32_t now = tusb_time_millis_api();
-    int32_t lag = (int32_t)(now - frame_due_ms);
-    if (lag > 120 || lag < -120) {
-        frame_due_ms = now;
-        frame_accum = 0;
-        lag = 0;
     }
     pad = 0;
     for (unsigned i = 0; i < BUTTON_COUNT; ++i) {
@@ -398,17 +394,24 @@ void model_s_snes_poll(uint16_t buttons)
         }
     }
     input_seen |= pad;
-    bool behind = (lag >= 28) || (queued < (count / 4u) && frames > 8u);
-    if (behind && skipped_frames < 2u) {
-        IPPU.RenderThisFrame = false;
-        ++skipped_frames;
-    } else {
-        IPPU.RenderThisFrame = true;
-        skipped_frames = 0;
-    }
-    bool draw = IPPU.RenderThisFrame;
+    // The PCM queue already paces emulation. A separate 60 Hz deadline drifts
+    // against the APU and can keep skipping even with a full queue.
+    // Recheck every frame. Skip once when a frame of headroom is lost,
+    // and allow consecutive skips only when two frames are lost.
+    bool low = queued < 2u * count + margin;
+    unsigned skip_limit = queued < count + margin ? 2u : 1u;
+    bool draw = !frames || !low || skipped_frames >= skip_limit;
+    skipped_frames = draw ? 0 : skipped_frames + 1;
+    IPPU.RenderThisFrame = draw;
+    uint32_t start = speaker_samples();
     S9xMainLoop();
     snes_audio_callback();
+    uint32_t core_end = speaker_samples();
+    if (draw) {
+        rendered_ticks += core_end - start;
+    } else {
+        skipped_ticks += core_end - start;
+    }
     if (draw && GFX.Screen) {
         lcd_poll();
         unsigned width = (unsigned)IPPU.RenderedScreenWidth;
@@ -421,14 +424,24 @@ void model_s_snes_poll(uint16_t buttons)
             height = VIDEO_LINES;
         }
         if (width && height && pitch && ((height - 1) * pitch + width <= VIDEO_PITCH * VIDEO_LINES)) {
+            if (lcd_frame_pending()) {
+                ++replaced;
+            }
             lcd_present_rgb565((const uint16_t *)(const void *)GFX.Screen, width, height, pitch);
+            blit_ticks += speaker_samples() - core_end;
             ++draws;
         }
     }
-    frame_accum += 1000u;
-    frame_due_ms += frame_accum / fps;
-    frame_accum %= fps;
     ++frames;
+}
+
+void model_s_snes_perf(char *reply, size_t size)
+{
+    // Cumulative DAC sample periods, so host polling never resets the counters.
+    snprintf(reply, size, "core=%lu skip=%lu blit=%lu replaced=%lu q=%u signal=%lu\r\n",
+             (unsigned long)rendered_ticks, (unsigned long)skipped_ticks,
+             (unsigned long)blit_ticks, (unsigned long)replaced, speaker_pcm_queued(),
+             (unsigned long)audible_samples);
 }
 
 void model_s_snes_status(char *reply, size_t size)

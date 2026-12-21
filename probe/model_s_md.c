@@ -4,7 +4,6 @@
 #include "model_s_lcd.h"
 #include "rg_system.h"
 #include "rom_files.h"
-#include "tusb.h"
 
 /* Avoid button macro clashes between model_s_buttons.h and Genesis-Plus-GX input.h */
 enum {
@@ -64,8 +63,12 @@ static bool running;
 static uint16_t cur_buttons, input_seen;
 static uint32_t frames, draws;
 static unsigned skipped_frames;
-static uint32_t frame_due_ms;
-static uint32_t frame_accum;
+static uint32_t core_ticks, skip_ticks, audio_ticks, blit_ticks, replaced;
+// Keep the last complete interval readable after Quit, even without USB.
+struct MdSample {
+    uint32_t dac, frames, draws, replaced, under;
+};
+static struct MdSample baseline, recent;
 static char sram_rom_path[ROM_PATH_SIZE];
 static uint32_t sram_saved_crc;
 
@@ -256,8 +259,8 @@ bool model_s_md_start(const char *path, char *reply, size_t size)
     cur_buttons = input_seen = 0;
     frames = draws = 0;
     skipped_frames = 0;
-    frame_due_ms = tusb_time_millis_api();
-    frame_accum = 0;
+    core_ticks = skip_ticks = audio_ticks = blit_ticks = replaced = 0;
+    baseline = recent = (struct MdSample){0};
 
     snprintf(reply, size, "game=ok system=%s crc=%08lx hz=%d\r\n",
              system_label(), (unsigned long)rom_crc, vdp_pal ? 50 : 60);
@@ -276,43 +279,41 @@ void model_s_md_poll(uint16_t buttons)
         return;
     }
 
-    uint32_t now = tusb_time_millis_api();
-    int32_t lag = (int32_t)(now - frame_due_ms);
-    if (lag > 120 || lag < -120) {
-        frame_due_ms = now;
-        frame_accum = 0;
-        lag = 0;
-    }
-
     cur_buttons = buttons;
     input_seen |= buttons;
 
-    bool behind = (lag >= 28) || (queued < (count / 4u) && frames > 8u);
-    int skip = (behind && skipped_frames < 2u) ? 1 : 0;
-    if (skip) {
-        ++skipped_frames;
-    } else {
-        skipped_frames = 0;
-    }
+    // PCM already controls emulation speed. A separate wall-clock deadline
+    // cannot recover a delay from loading a state or pausing in the menu.
+    unsigned limit = queued < count ? 2u : 1u;
+    int skip = frames && queued < 2u * count && skipped_frames < limit;
+    skipped_frames = skip ? skipped_frames + 1 : 0;
 
+    uint32_t start = speaker_samples();
     if ((system_hw & SYSTEM_PBC) == SYSTEM_MD) {
         system_frame_gen(skip);
     } else {
         system_frame_sms(skip);
     }
 
-    if (!skip) {
+    uint32_t core_end = speaker_samples();
+    if (skip) {
+        skip_ticks += core_end - start;
+    } else {
+        core_ticks += core_end - start;
         int vwidth  = bitmap.viewport.w + (bitmap.viewport.x * 2);
         int vheight = bitmap.viewport.h + (bitmap.viewport.y * 2);
         if (vwidth > 0 && vheight > 0) {
             unsigned vw = (unsigned)vwidth > MD_FB_W ? MD_FB_W : (unsigned)vwidth;
             unsigned vh = (unsigned)vheight > MD_FB_H ? MD_FB_H : (unsigned)vheight;
             lcd_poll();
+            if (lcd_frame_pending()) ++replaced;
             lcd_present_rgb565(fb, vw, vh, MD_FB_W);
             ++draws;
         }
     }
 
+    uint32_t audio_start = speaker_samples();
+    blit_ticks += audio_start - core_end;
     int samples = audio_update(stereo_buf);
     if (samples > MD_AUDIO_CAP) {
         samples = MD_AUDIO_CAP;
@@ -324,10 +325,42 @@ void model_s_md_poll(uint16_t buttons)
         speaker_pcm_submit(mono_buf, (unsigned)samples);
     }
 
-    frame_accum += 1000u;
-    frame_due_ms += frame_accum / fps;
-    frame_accum %= fps;
+    uint32_t end = speaker_samples();
+    audio_ticks += end - audio_start;
     ++frames;
+    if (!baseline.frames || end - baseline.dac >= 10u * MD_AUDIO_RATE) {
+        struct MdSample now = {end, frames, draws, replaced, speaker_pcm_underruns()};
+        if (baseline.frames) {
+            recent = (struct MdSample){end - baseline.dac, frames - baseline.frames,
+                draws - baseline.draws, replaced - baseline.replaced, now.under - baseline.under};
+        }
+        baseline = now;
+    }
+}
+
+void model_s_md_pause(void)
+{
+    // The DAC keeps counting silence while the menu is open.
+    baseline.frames = 0;
+}
+
+void model_s_md_last(char *reply, size_t size)
+{
+    if (!recent.dac) {
+        snprintf(reply, size, "mdlast=waiting\r\n");
+        return;
+    }
+    snprintf(reply, size, "mdlast frames=%lu drawn=%lu dac=%lu replaced=%lu under=%lu\r\n",
+             (unsigned long)recent.frames, (unsigned long)recent.draws,
+             (unsigned long)recent.dac, (unsigned long)recent.replaced, (unsigned long)recent.under);
+}
+
+void model_s_md_perf(char *reply, size_t size)
+{
+    snprintf(reply, size, "core=%lu skip=%lu blit=%lu audio=%lu replaced=%lu q=%u\r\n",
+             (unsigned long)core_ticks, (unsigned long)skip_ticks,
+             (unsigned long)blit_ticks, (unsigned long)audio_ticks,
+             (unsigned long)replaced, speaker_pcm_queued());
 }
 
 void model_s_md_status(char *reply, size_t size)
@@ -359,6 +392,16 @@ bool model_s_md_state(const char *file, bool save)
     } else {
         size_t n = fread(buf, 1, STATE_SIZE, fp);
         ok = (n > 0) && (state_load(buf) > 0);
+        if (ok && (system_hw & SYSTEM_PBC) != SYSTEM_MD && (reg[0] & 4)) {
+            // Restoring Mode 4 registers can mark every tile dirty, then
+            // restore the old list count. Rebuild both halves of the cache
+            // invalidation so unchanged tiles also appear on the first frame.
+            bg_list_index = 0x200;
+            for (unsigned i = 0; i < bg_list_index; ++i) {
+                bg_name_list[i] = i;
+                bg_name_dirty[i] = 0xff;
+            }
+        }
     }
     fclose(fp);
     free(buf);

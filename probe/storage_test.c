@@ -16,11 +16,21 @@ static uint8_t sample[SAMPLE_BYTES];
 
 static uint32_t crc32_update(uint32_t crc, const uint8_t *bytes, size_t count)
 {
-    for (size_t i = 0; i < count; ++i) {
-        crc ^= bytes[i];
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0);
+    // ROMs and resume slots are both checked in full on the boot path.
+    static uint32_t table[256];
+    static bool ready;
+    if (!ready) {
+        for (unsigned i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (unsigned bit = 0; bit < 8; ++bit) {
+                c = (c >> 1) ^ ((c & 1u) ? 0xedb88320u : 0);
+            }
+            table[i] = c;
         }
+        ready = true;
+    }
+    while (count--) {
+        crc = table[(crc ^ *bytes++) & 0xffu] ^ (crc >> 8);
     }
     return crc;
 }

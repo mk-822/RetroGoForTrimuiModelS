@@ -1,7 +1,7 @@
 # Retro-Go for TRIMUI MODEL S
 
 TRIMUI MODEL S（Allwinner F1C200S / ARM926EJ-S / 64 MB DDR1 / 320×240 RGB LCD）向けのベアメタル Retro-Go 移植版です。
-Linux を介さず microSD から直接起動することで、電源投入から約 0.75 秒でランチャー／ゲーム再開に到達します。
+microSD から直接起動し、保存状態に応じてゲームを再開するかランチャーを表示します。
 
 ## 主な特徴
 
@@ -18,7 +18,9 @@ Linux を介さず microSD から直接起動することで、電源投入か�
 - **高速化・64 MB RAM 活用**
   - CPU 720 MHz 駆動、64 MB MMU マッピング + 48 MB ヒープ。
   - DEBE ネイティブ RGB565 出力、乗算レス高速スケーラー、動的フレームスキップにより多くのタイトルで 60 fps 動作。
-  - SPL ローダー＋アプリ双方で 24 MHz / 4-bit バス / CMD18 マルチブロック読込に対応（実機計測: ローダー約 312 ms + メニュー準備約 443 ms）。
+  - SNES は音声バッファの残量を毎フレーム確認し、余裕が少ないときに描画だけを省きます。入力と音声の処理は継続します。
+  - SPL ローダーとアプリの両方が 24 MHz / 4-bit バス / CMD18 マルチブロック読込に対応。液晶の起動待ち 120 ms の間に microSD の読み込みを進めます。自動復帰時はランチャーを開くまで ROM 一覧と一覧用のテーマ画像を読み込みません。
+  - USB 接続中に `./run-probe.ps1 -ConnectOnly -BootInfo -ResumeStatus` で起動時間を確認できます。`loader_ms` は SD ローダーの処理時間（RAM 起動時は 0）、`menu_ms` はアプリ側の初期化から一覧準備またはゲーム復帰完了までの時間です。電源投入直後の Boot ROM 処理や液晶への初回表示待ちは含みません。
 
 - **非同期 MENU セーブ & 自動再開**
   - ゲーム中に `MENU` を開くとバックグラウンドで非同期ステート保存を開始し、画面左下に `SAVING...` → `OK` と表示します。保存中もそのままメニュー操作が可能です。
@@ -31,11 +33,12 @@ Linux を介さず microSD から直接起動することで、電源投入か�
   - スケーリング設定（`Auto` / `Native` / `Fit` / `Full` / `Integer` / `Aspect`）およびフィルタ（`Nearest` / `Horizontal` / `Bilinear` 縦横補間）をプラットフォームごとに個別保存します（`0:/RGUIPREF.BIN`）。
   - ランチャーに戻ったときや起動時に、最後に選択・プレイしていたフォルダとゲームにカーソルを自動復元します。
   - SNES ゲーム中は `Options → SNES Sound` で `Fast 16k` / `Accurate 16k` / `Accurate 32k` を切り替えられ、ROM ごとに自動保存されます（`0:/RGSNDSP.BIN`）。
-  - `Aspect` モードでは縦方向を伸ばさず 4:3 アスペクト比（偶数幅丸め、SNES は 300×224）で表示します。
+  - NTSC版NES・ファミコンの `Full` は256×240全体を320×240に拡大します。`Fit` は上下8行ずつを切り、中央の256×224を全画面に拡大します。`Aspect` は全240行を保ち、画素比8:7に近い292×240で左右に14ドットずつ黒帯を入れます。
+  - その他の機種の `Aspect` は縦方向を伸ばさず 4:3 アスペクト比（偶数幅丸め、SNES は 300×224）で表示します。
 
 ## ビルド方法
 
-1. Ubuntu / WSL に `git`、`make`、`gcc-arm-none-eabi`、`g++-arm-none-eabi`、`libnewlib-arm-none-eabi` を用意します。
+1. Ubuntu / WSL に `git`、`make`、`gcc-arm-none-eabi`、`g++-arm-none-eabi`、`libnewlib-arm-none-eabi` を用意します。microSD の標準ビルドではホスト側の `gcc`、`python3`、`liblz4-1` も使います。
 2. リポジトリのルートで以下を実行します：
    - RAM 起動用バイナリのみビルド:
      ```sh
@@ -47,6 +50,19 @@ Linux を介さず microSD から直接起動することで、電源投入か�
      wsl -- sh ./build-sd-boot.sh
      ```
      出力: `build/sd-boot/model-s-spl.bin`, `build/sd-boot/RETROGO.BIN`
+
+     標準の `RETROGO.BIN` は LZ4 自己展開形式です。既存の SPL のまま更新でき、ROM やセーブの形式は変わりません。`loader_ms` は展開用のデータ移動と展開時間を含みます。比較用の非圧縮版は `wsl -- env LZ4=0 sh ./build-sd-boot.sh` で生成できます。どちらのビルドも同じ出力先を使います。
+
+     圧縮版を FEL で試す場合は、標準の microSD ビルド直後に `./run-probe.ps1 -Packed -MenuStatus` を実行します。通常の RAM 起動用ファイルは非圧縮のままです。
+
+### 起動時間の比較
+
+同じ MODEL S と microSD で、同一アプリを MENU を押しながら起動した実測例です。各 1 回の測定で、カードやファイル配置によって変動します。
+
+| 形式 | RETROGO.BIN | ローダー（展開含む） | 一覧準備 | 合計 |
+|---|---:|---:|---:|---:|
+| 非圧縮 | 3,369,148 B | 1,168 ms | 166 ms | 1,334 ms |
+| LZ4 | 1,294,412 B | 597 ms | 166 ms | 763 ms |
 
 必要な外部依存（TinyUSB、Allwinner ドライバ、FatFs、Retro-Go、emu2149、snes9x2005、gpSP）は固定コミットで `.deps/` 以下へ自動取得されます。
 
@@ -91,6 +107,30 @@ SPL（`model-s-spl.bin`）は最大 8 MiB のペイロードに対応してい�
 ./send-usb-file.ps1 -Path '.\build\sd-boot\RETROGO.BIN' -Destination '/RETROGO.BIN'
 ./send-usb-file.ps1 -Path '.\Example.gba' -Destination '/Roms/gba/Example.gba'
 ```
+
+### SNES・MD・GG・SMS のフレームレート計測
+
+MD・GG・SMS では USB を外して遊べます。10 秒以上連続で遊んだ後、MENU → Quit で一覧に戻り、電源を切らずに USB を接続して次を実行します。
+
+```powershell
+./run-probe.ps1 -ConnectOnly -MdLast
+```
+
+本体は約 10 秒ごとに計測結果を RAM に保持します。`mdlast` は最後に完了した区間を返し、未計測なら `mdlast=waiting` を返します。MENU を開くと集計途中の区間を破棄します。次の MD・GG・SMS 起動または電源断で結果は消えます。
+
+ゲーム中に USB 接続し、メニューを閉じた状態で実行します。`-SampleSeconds` に 1〜60 秒を指定できます。
+
+```powershell
+./run-probe.ps1 -ConnectOnly -GameStatus -SampleSeconds 10
+```
+
+`emulated` はゲームの処理回数、`drawn` は液晶への描画を要求した回数を、それぞれ秒あたりの平均で示します。`skipped` は計測中に描画を省いた回数、`missing_samples` は音声バッファが空になって無音で補ったサンプル数です。
+
+USB シリアルで SNES は `snesperf`、MD・GG・SMS は `mdperf` を送信します。`core` は描画フレームのコア処理時間、`skip` は省略フレームのコア処理時間、`blit` は拡大と表示準備の時間です。いずれもゲーム起動からの累計で、16,000 カウントが 1 秒に相当します。`replaced` は表示待ちのフレームを次の描画で置き換えた累計回数、`q` は現在の音声バッファ残量（サンプル数）です。
+
+`mdperf` の `audio` は audio_update からモノラル変換、音声バッファへの投入までの累計時間です。コア内部で行う音源処理は `core` または `skip` に含まれます。
+
+`snesperf` の `signal` はモノラル変換後、音量調整前の PCM で振幅の絶対値が 10 を超えたサンプルの累計です。曲の切り替え前後で差分を取ると、バッファが空にならずに無音データが続く場合も検出できます。スピーカーから実際に音が出ているかは聴いて確認してください。
 
 ## ディレクトリ構成（microSD）
 

@@ -7,6 +7,8 @@
 #include "model_s_audio.h"
 #include "model_s_games.h"
 #include "model_s_lcd.h"
+#include "model_s_snes.h"
+#include "model_s_md.h"
 #include "model_s_sd.h"
 #include "rom_menu.h"
 #include "rom_files.h"
@@ -48,7 +50,7 @@ int main(void)
     SD_BOOT_INFO->tag = 0;
     board_init();
     buttons_init();
-    lcd_init();
+    lcd_begin_wake();
     const tusb_rhport_init_t usb = {
         .role = TUSB_ROLE_DEVICE,
         .speed = TUSB_SPEED_FULL
@@ -63,7 +65,9 @@ int main(void)
     }
     ui_settings_load();
     bool autoboot = resume_autoboot_enabled();
-    if (!resume_boot(from_sd && !suppress_boot_menu && autoboot)) {
+    bool resumed = resume_boot(from_sd && !suppress_boot_menu && autoboot);
+    lcd_finish_wake();
+    if (!resumed) {
         rom_menu_open();
     }
     uint32_t menu_ms = tusb_time_millis_api();
@@ -99,6 +103,8 @@ int main(void)
                 wait_release = !ui_menu_active();
             } else if (model_s_game_running()) {
                 if (newly_held & (1u << BUTTON_MENU)) {
+                    if (model_s_game_system() == ROM_MD || model_s_game_system() == ROM_GG)
+                        model_s_md_pause();
                     ui_menu_open(true);
                 }
             } else if (diagnostic && (newly_held & (1u << BUTTON_MENU))) {
@@ -229,6 +235,19 @@ int main(void)
             } else if (!overflow && strcmp(command, "gameinfo") == 0) {
                 char reply[MAX_REPLY];
                 model_s_game_status(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "snesperf") == 0 && model_s_game_system() == ROM_SNES) {
+                char reply[MAX_REPLY];
+                model_s_snes_perf(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "mdlast") == 0) {
+                char reply[MAX_REPLY];
+                model_s_md_last(reply, sizeof(reply));
+                send_line(reply);
+            } else if (!overflow && strcmp(command, "mdperf") == 0 &&
+                       (model_s_game_system() == ROM_MD || model_s_game_system() == ROM_GG)) {
+                char reply[MAX_REPLY];
+                model_s_md_perf(reply, sizeof(reply));
                 send_line(reply);
             } else if (!overflow && strcmp(command, "gameaudio") == 0) {
                 char reply[MAX_REPLY];

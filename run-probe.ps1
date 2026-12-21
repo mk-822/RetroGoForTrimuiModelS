@@ -5,12 +5,16 @@ param(
     [int]$UsbTimeoutSeconds = 20,
     [switch]$ReturnToFel,
     [switch]$ConnectOnly,
+    [switch]$Packed,
     [switch]$RequireAllButtons,
     [switch]$TestAudio,
     [switch]$TestStorage,
     [switch]$FullRom,
     [switch]$PlayGimmick,
     [switch]$GameStatus,
+    [switch]$MdLast,
+    [ValidateRange(1, 60)]
+    [int]$SampleSeconds = 1,
     [switch]$MenuStatus,
     [switch]$BootInfo,
     [switch]$ResumeStatus,
@@ -34,6 +38,9 @@ function Invoke-Xfel([string[]]$Arguments) {
 
 if (-not $ConnectOnly) {
     $image = Join-Path $PSScriptRoot 'build/model-s-probe.bin'
+    if ($Packed) {
+        $image = Join-Path $PSScriptRoot 'build/sd-boot/packed.bin'
+    }
     if (-not (Test-Path -LiteralPath $image -PathType Leaf)) {
         throw 'Build the RAM probe first with wsl -- sh ./build-probe.sh.'
     }
@@ -172,6 +179,19 @@ try {
         }
     }
 
+    if ($MdLast) {
+        $port.WriteLine('mdlast')
+        $last = $port.ReadLine().TrimEnd("`r")
+        Write-Output $last
+        if ($last -match '^mdlast frames=(\d+) drawn=(\d+) dac=(\d+) replaced=(\d+) under=(\d+)$') {
+            $seconds = [double]$Matches[3] / 16000.0
+            'emulated={0:F2} fps drawn={1:F2} fps replaced={2} missing_samples={3}' -f (
+                [double]$Matches[1] / $seconds), ([double]$Matches[2] / $seconds), $Matches[4], $Matches[5]
+        } elseif ($last -ne 'mdlast=waiting') {
+            throw 'Unexpected mdlast reply.'
+        }
+    }
+
     if ($MenuStatus) {
         $port.WriteLine('menu')
         $menu = $port.ReadLine().TrimEnd("`r")
@@ -220,12 +240,12 @@ try {
         $game = $port.ReadLine().TrimEnd("`r")
         $port.ReadTimeout = 3000
         Write-Output $game
-        if ($game -notmatch '^game=ok (mapper=\d+|system=(GB|GBC|SNES)) crc=[0-9a-f]{8} hz=(50|60)$') {
+        if ($game -notmatch '^game=ok (mapper=\d+|system=(GB|GBC|SNES|MD|GG|SMS)) crc=[0-9a-f]{8} hz=(50|60)$') {
             throw "The ROM did not start. Received '$game'."
         }
     }
     if ($PlayGimmick -or $GameStatus -or $RomPath -or $Restore) {
-        $gamePattern = '^game=running (?:system=\w+ )?frames=(\d+) drawn=(\d+) dac=(\d+)(?: psg=\d+)? input=[0-9a-f]{2,4} under=\d+$'
+        $gamePattern = '^game=running (?:system=\w+ )?frames=(\d+) drawn=(\d+) dac=(\d+)(?: psg=\d+)? input=[0-9a-f]{2,4} under=(\d+)(?: dsp=\w+)?$'
         $previousGame = $null
         foreach ($sample in 1..2) {
             $port.WriteLine('gameinfo')
@@ -236,15 +256,22 @@ try {
             }
             $currentGame = @{
                 Frames = [uint32]$Matches[1]; Drawn = [uint32]$Matches[2]; Dac = [uint32]$Matches[3]
+                Under = [uint32]$Matches[4]
             }
             if ($previousGame -and ($currentGame.Frames -le $previousGame.Frames -or
                 $currentGame.Drawn -le $previousGame.Drawn -or $currentGame.Dac -le $previousGame.Dac)) {
                 throw 'Emulation, LCD updates, or audio playback stalled.'
             }
-            $previousGame = $currentGame
-            if ($sample -eq 1) {
-                Start-Sleep -Milliseconds 1000
+            if ($previousGame -and $line -match '^game=running system=(SNES|MD|GG|SMS) ') {
+                # Measure the actual interval including USB response latency.
+                $elapsed = ($currentGame.Dac - $previousGame.Dac) / 16000.0
+                $emulated = $currentGame.Frames - $previousGame.Frames
+                $drawn = $currentGame.Drawn - $previousGame.Drawn
+                '{4} emulated={0:F2} fps drawn={1:F2} fps skipped={2} missing_samples={3}' -f (
+                    $emulated / $elapsed), ($drawn / $elapsed), ($emulated - $drawn), ($currentGame.Under - $previousGame.Under), $Matches[1]
             }
+            $previousGame = $currentGame
+            if ($sample -eq 1) { Start-Sleep -Seconds $SampleSeconds }
         }
         $port.WriteLine('gameaudio')
         $channels = $port.ReadLine().TrimEnd("`r")

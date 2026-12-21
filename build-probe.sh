@@ -313,16 +313,32 @@ old_dsp_run = """static void dsp_run( int32_t clocks_remain )
    phase = dsp_m.phase;
    dsp_m.phase = (phase + clocks_remain) & 31;"""
 
-new_dsp_run = """static INLINE int32_t dsp_echo_mono_step(int32_t echo_m, int32_t step_bytes)
+new_dsp_run = """/* The echo address generator runs even when FLG disables writes.
+   Advance once per native stereo sample, including both halves of a pair.
+   A new ESA or an EDL wrap can make the second address non-contiguous. */
+static INLINE uint32_t mono_echo_address(void)
+{
+   uint32_t address = (dsp_m.t_esa * 0x100u + dsp_m.echo_offset) & 0xffffu;
+   dsp_m.t_esa = dsp_m.regs[R_ESA];
+   if (!dsp_m.echo_offset)
+      dsp_m.echo_length = (dsp_m.regs[R_EDL] & 15) * 0x800;
+   dsp_m.echo_offset += 4;
+   if (dsp_m.echo_offset >= dsp_m.echo_length)
+      dsp_m.echo_offset = 0;
+   return address;
+}
+
+static INLINE int32_t dsp_echo_mono_step(int32_t echo_m, int32_t step_bytes, int active)
 {
    int32_t echo_in = 0;
-   uint32_t ptr;
+   uint32_t ptr = mono_echo_address();
+   uint32_t ptr2 = step_bytes == 8 ? mono_echo_address() : ptr;
    int32_t s;
+   if (!active) return 0;
 
    if (++dsp_m.echo_hist_pos >= &dsp_m.echo_hist[ECHO_HIST_SIZE])
       dsp_m.echo_hist_pos = dsp_m.echo_hist;
 
-   ptr = ((uint32_t)dsp_m.t_esa * 0x100u + (uint32_t)dsp_m.echo_offset) & 0xFFFFu;
    if (ptr >= 0xffc0u && dsp_m.rom_enabled)
       s = (GET_LE16SA(&dsp_m.hi_ram[ptr - 0xffc0u]) + GET_LE16SA(&dsp_m.hi_ram[ptr + 2u - 0xffc0u])) >> 2;
    else
@@ -362,7 +378,6 @@ new_dsp_run = """static INLINE int32_t dsp_echo_mono_step(int32_t echo_m, int32_
          }
          if (step_bytes == 8)
          {
-            uint32_t ptr2 = (ptr + 4u) & 0xFFFFu;
             SET_LE16A(&dsp_m.ram[ptr2], fb);
             SET_LE16A(&dsp_m.ram[(ptr2 + 2u) & 0xFFFFu], fb);
             if (ptr2 >= 0xffc0u)
@@ -378,13 +393,6 @@ new_dsp_run = """static INLINE int32_t dsp_echo_mono_step(int32_t echo_m, int32_
          }
       }
    }
-
-   dsp_m.t_esa = dsp_m.regs[R_ESA];
-   if (!dsp_m.echo_offset)
-      dsp_m.echo_length = (dsp_m.regs[R_EDL] & 0x0F) * 0x800;
-   dsp_m.echo_offset += step_bytes;
-   if (dsp_m.echo_offset >= dsp_m.echo_length)
-      dsp_m.echo_offset = 0;
 
    return echo_in;
 }
@@ -577,12 +585,11 @@ static void dsp_run_mono_16k_pair(int use_accurate)
    {
       int32_t mvol = (int8_t)dsp_m.regs[R_MVOLL] + (int8_t)dsp_m.regs[R_MVOLR];
       int32_t sample = (main_m * mvol) >> 8;
-      if ( echo_active )
       {
          int32_t evol = (int8_t)dsp_m.regs[R_EVOLL] + (int8_t)dsp_m.regs[R_EVOLR];
          int32_t echo_in;
          CLAMP16( echo_m );
-         echo_in = dsp_echo_mono_step( echo_m, 8 );
+         echo_in = dsp_echo_mono_step( echo_m, 8, echo_active );
          sample += (echo_in * evol) >> 8;
       }
       CLAMP16( sample );
@@ -754,12 +761,11 @@ static void dsp_run_mono_32k_sample(void)
    {
       int32_t mvol = (int8_t)dsp_m.regs[R_MVOLL] + (int8_t)dsp_m.regs[R_MVOLR];
       int32_t sample = (main_m * mvol) >> 8;
-      if ( echo_active )
       {
          int32_t evol = (int8_t)dsp_m.regs[R_EVOLL] + (int8_t)dsp_m.regs[R_EVOLR];
          int32_t echo_in;
          CLAMP16( echo_m );
-         echo_in = dsp_echo_mono_step( echo_m, 4 );
+         echo_in = dsp_echo_mono_step( echo_m, 4, echo_active );
          sample += (echo_in * evol) >> 8;
       }
       CLAMP16( sample );

@@ -37,7 +37,7 @@ static unsigned nes_keys(uint16_t buttons)
 static void display_frame(void)
 {
     lcd_present_indexed(NES_SCREEN_GETPTR(indexed, 0, 0), NES_SCREEN_WIDTH, NES_SCREEN_HEIGHT,
-                        NES_SCREEN_PITCH, palette);
+                        NES_SCREEN_PITCH, palette, core->overscan);
 }
 
 static bool valid_ines(const uint8_t *file, size_t size)

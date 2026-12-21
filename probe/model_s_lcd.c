@@ -36,6 +36,8 @@ static unsigned drawing = 1;
 static unsigned visible = 0;
 static bool frame_pending;
 static uint32_t vblanks;
+static uint32_t wake_started;
+static bool lcd_ready;
 
 static void panel_word(bool data, uint8_t value)
 {
@@ -82,9 +84,7 @@ static void panel_init(void)
         }
     }
     panel_word(false, 0x11); // Sleep out
-    tusb_time_delay_ms_api(120);
-    panel_word(false, 0x29); // Display on
-    panel_word(false, 0x2c); // Write pixels
+    wake_started = tusb_time_millis_api();
 }
 
 static void lcd_mux(unsigned first, unsigned last)
@@ -105,13 +105,14 @@ static void backlight_off(void)
 
 static void backlight_on(void)
 {
-    lcd_set_brightness(UI_BRIGHTNESS_MAX);
+    lcd_set_brightness(ui_settings.brightness);
     update_register(PWM, 0x7fu << 15, 0x7fu << 15);
     gpio_function(BACKLIGHT, PIN_PWM);
 }
 
 void lcd_set_brightness(unsigned level)
 {
+    if (!lcd_ready) return; // Applied by backlight_on after the panel wakes.
     // 24 MHz oscillator / 480 = 50 kHz, up to the original 50% duty.
     MMIO32(PWM + 0x08) = (479u << 16) | (48u * level);
 }
@@ -126,10 +127,22 @@ static void scanout_buffer(unsigned index, bool rgb565_mode)
     MMIO32(DEBE + DEBE_LOAD) = 1;
 }
 
-void lcd_init(void)
+void lcd_begin_wake(void)
 {
     backlight_off();
     panel_init();
+}
+
+void lcd_finish_wake(void)
+{
+    if (lcd_ready) return;
+    // Keep the full sleep-out interval, overlapping it with SD and ROM I/O.
+    uint32_t elapsed = tusb_time_millis_api() - wake_started;
+    if (elapsed < 120u) {
+        tusb_time_delay_ms_api(120u - elapsed);
+    }
+    panel_word(false, 0x29); // Display on
+    panel_word(false, 0x2c); // Write pixels
     lcd_mux(PIN(GPIO_D, 3), PIN(GPIO_D, 8));
     lcd_mux(PIN(GPIO_D, 18), PIN(GPIO_D, 18));
     lcd_mux(PIN(GPIO_D, 20), PIN(GPIO_D, 21));
@@ -185,6 +198,7 @@ void lcd_init(void)
     MMIO32(TCON + TCON0_TRISTATE) = 0;
     MMIO32(TCON + TCON_INTERRUPT) = 1u << 31;
     MMIO32(TCON) = 1u << 31;
+    lcd_ready = true;
     backlight_on();
 }
 
@@ -217,18 +231,49 @@ static uint16_t xrgb8888_to_rgb565(uint32_t color)
     return (uint16_t)(((color >> 8) & 0xf800u) | ((color >> 5) & 0x07e0u) | ((color >> 3) & 0x001fu));
 }
 
-static inline uint16_t avg565(uint16_t a, uint16_t b)
+// RGB565 inputs stay within 16 bits. Keep intermediate averages in full
+// registers to avoid narrowing shifts between successive blends on ARMv5.
+static inline unsigned avg565(unsigned a, unsigned b)
 {
-    return (uint16_t)((a & b) + (((a ^ b) & 0xf7deu) >> 1));
+    return (a & b) + (((a ^ b) & 0xf7deu) >> 1);
 }
 
 static inline uint16_t blend565_q4(uint16_t a, uint16_t b, unsigned q)
 {
-    uint16_t m = avg565(a, b);
+    unsigned m = avg565(a, b);
     if (q == 2u) {
         return m;
     }
     return q == 1u ? avg565(a, m) : avg565(m, b);
+}
+
+static inline unsigned sample_256_to_300(const uint16_t *row, unsigned x)
+{
+    unsigned phase = (x * 64u * 4u + 37u) / 75u;
+    unsigned col = phase >> 2;
+    unsigned weight = phase & 3u;
+    return weight ? blend565_q4(row[col], row[col + 1], weight) : row[col];
+}
+
+// SNES Aspect: 64 source pixels repeat every 75 outputs. Process two
+// periods at a time so every store is a word-aligned pair on the ARM9.
+// Unrolling lets GCC fold the column indices and quarter-pixel weights.
+static void scale_row_256_to_300_filter_rgb565(uint16_t *restrict dest, const uint16_t *restrict row)
+{
+    typedef uint32_t pair_t __attribute__((may_alias));
+    // Both the aligned row cache and the LCD's 10-pixel left margin meet this.
+    pair_t *out = __builtin_assume_aligned(dest, 4);
+    for (unsigned block = 0; block < 2; ++block) {
+#pragma GCC unroll 74
+        for (unsigned i = 0; i < 74; ++i) {
+            out[i] = sample_256_to_300(row, 2u * i) | (sample_256_to_300(row, 2u * i + 1u) << 16);
+        }
+        // Clamp the last sample at the right edge of the entire row.
+        unsigned last = block ? row[127] : sample_256_to_300(row, 149);
+        out[74] = sample_256_to_300(row, 148) | (last << 16);
+        row += 128;
+        out += 75;
+    }
 }
 
 static void scale_row_256_to_320_filter_rgb565(uint16_t *dest, const uint16_t *row)
@@ -317,6 +362,7 @@ void lcd_present(void)
 
 void lcd_poll(void)
 {
+    if (!lcd_ready) return;
     uint32_t status = MMIO32(TCON + TCON_INTERRUPT);
     if (status & (1u << 15)) {
         MMIO32(TCON + TCON_INTERRUPT) = status & ~(1u << 15);
@@ -409,6 +455,8 @@ static void render_scaled_row(uint16_t *dest, const void *source, unsigned src_y
             }
         } else if (fast_256_320) {
             scale_row_256_to_320_filter_rgb565(dest, row);
+        } else if (src_width == 256u && w == 300u) {
+            scale_row_256_to_300_filter_rgb565(dest, row + src_left);
         } else {
             for (unsigned x = 0; x < w; ++x) {
                 unsigned col = mapped_x[x];
@@ -421,7 +469,7 @@ static void render_scaled_row(uint16_t *dest, const void *source, unsigned src_y
 }
 
 static void present_game(const void *source, unsigned width, unsigned height, unsigned pitch,
-                         const uint32_t *palette)
+                         const uint32_t *palette, unsigned overscan)
 {
     unsigned mode = ui_settings_scaling();
     if (mode == SCALE_AUTO) {
@@ -429,7 +477,14 @@ static void present_game(const void *source, unsigned width, unsigned height, un
     }
     unsigned w = LCD_WIDTH, h = LCD_HEIGHT;
     unsigned integer = minimum(LCD_WIDTH / width, LCD_HEIGHT / height);
-    if (mode == SCALE_NATIVE) {
+    unsigned crop = 0;
+    if (overscan && mode == SCALE_FIT) {
+        // Nofrendo supplies the per-edge NTSC overscan in scanlines.
+        crop = overscan;
+    } else if (overscan && mode == SCALE_ASPECT) {
+        // NTSC NES pixels are 8:7. Round to an even width for symmetric borders.
+        w = minimum(LCD_WIDTH, ((width * 8u + 7u) / 14u) * 2u);
+    } else if (mode == SCALE_NATIVE) {
         w = minimum(width, LCD_WIDTH);
         h = minimum(height, LCD_HEIGHT);
     } else if (mode == SCALE_ASPECT) {
@@ -443,7 +498,7 @@ static void present_game(const void *source, unsigned width, unsigned height, un
         h = minimum(LCD_HEIGHT, height * LCD_WIDTH / width);
     }
     unsigned src_width = mode == SCALE_NATIVE ? w : width;
-    unsigned src_height = mode == SCALE_NATIVE ? h : height;
+    unsigned src_height = mode == SCALE_NATIVE ? h : height - 2u * crop;
     unsigned src_left = (width - src_width) / 2;
     unsigned src_top = (height - src_height) / 2;
     unsigned left = (LCD_WIDTH - w) / 2;
@@ -454,7 +509,8 @@ static void present_game(const void *source, unsigned width, unsigned height, un
     bool h_filter = (filter_mode != FILTER_NEAREST) && w != src_width && mode != SCALE_INTEGER;
     bool v_filter = (filter_mode == FILTER_BILINEAR) && h != src_height && mode != SCALE_INTEGER;
     bool fast_256_320 = h_filter && src_width == 256u && w == 320u && src_left == 0u;
-    if (!fast_256_320) {
+    bool fast_256_300 = !palette && h_filter && src_width == 256u && w == 300u;
+    if (!fast_256_320 && !fast_256_300 && w != src_width) {
         for (unsigned x = 0; x < w; ++x) {
             unsigned step = x * src_width * 16 / w;
             mapped_x[x] = (uint16_t)(src_left + (step >> 4));
@@ -480,7 +536,7 @@ static void present_game(const void *source, unsigned width, unsigned height, un
     }
     unsigned right = LCD_WIDTH - left - w;
     if (v_filter) {
-        static uint16_t row_cache[2][LCD_WIDTH];
+        static uint16_t row_cache[2][LCD_WIDTH] __attribute__((aligned(4)));
         unsigned cache_y[2] = {UINT32_MAX, UINT32_MAX};
         for (unsigned y = 0; y < h; ++y) {
             unsigned step_y = y * src_height * 16u / h;
@@ -549,11 +605,11 @@ static void present_game(const void *source, unsigned width, unsigned height, un
 
 void lcd_present_rgb565(const uint16_t *source, unsigned width, unsigned height, unsigned pitch)
 {
-    present_game(source, width, height, pitch, NULL);
+    present_game(source, width, height, pitch, NULL, 0);
 }
 
 void lcd_present_indexed(const uint8_t *source, unsigned width, unsigned height, unsigned pitch,
-                         const uint32_t *palette)
+                         const uint32_t *palette, unsigned overscan)
 {
-    present_game(source, width, height, pitch, palette);
+    present_game(source, width, height, pitch, palette, overscan);
 }

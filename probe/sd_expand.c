@@ -101,6 +101,8 @@ void sd_expand_if_needed(void)
         return;
     }
 
+    // First-boot expansion needs its progress screen before normal startup.
+    lcd_finish_wake();
     uint32_t card_mb = total_sectors / 2048u;
     char detail[64];
     snprintf(detail, sizeof(detail), "Target size: %lu MB (do not power off)", (unsigned long)card_mb);
