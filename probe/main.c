@@ -86,6 +86,10 @@ int main(void)
     bool diagnostic = false;
     bool wait_release = false;
     uint16_t previous_buttons = 0;
+    uint16_t repeat_key = 0;
+    uint32_t repeat_next_ms = 0;
+    const uint16_t dpad_mask = (1u << BUTTON_UP) | (1u << BUTTON_DOWN) |
+                               (1u << BUTTON_LEFT) | (1u << BUTTON_RIGHT);
     char command[ROM_PATH_SIZE + 6];
     size_t length = 0;
     while (true) {
@@ -102,7 +106,10 @@ int main(void)
         if (suppress_boot_menu && !buttons_boot_menu_held()) {
             suppress_boot_menu = false;
         }
-        if ((music_player_active() || !usb_file_active()) && buttons_poll(now)) {
+        bool in_menu = music_player_active() || ui_menu_active() ||
+                       (!model_s_game_running() && !diagnostic);
+        bool key_changed = (music_player_active() || !usb_file_active()) && buttons_poll(now);
+        if (key_changed) {
             struct ModelSButtons keys = buttons_state();
             uint16_t newly_held = keys.held & ~previous_buttons;
             if (suppress_boot_menu) {
@@ -111,6 +118,14 @@ int main(void)
             const uint16_t fel_buttons = (1u << BUTTON_L) | (1u << BUTTON_R) | (1u << BUTTON_MENU);
             if ((keys.held & fel_buttons) == fel_buttons) {
                 return_to_fel();
+            }
+            if (in_menu && (newly_held & dpad_mask)) {
+                // Track most recently pressed D-pad direction for key repeat.
+                uint16_t d = newly_held & dpad_mask;
+                repeat_key = (uint16_t)(d & (uint16_t)(0u - d));
+                repeat_next_ms = now + 320u;
+            } else if (!in_menu || (repeat_key && !(keys.held & repeat_key))) {
+                repeat_key = 0;
             }
             if (music_player_active()) {
                 music_player_press(newly_held);
@@ -143,6 +158,20 @@ int main(void)
             if (!keys.held) {
                 wait_release = false;
             }
+        } else if (repeat_key && in_menu && !wait_release &&
+                   (music_player_active() || !usb_file_active()) &&
+                   (previous_buttons & repeat_key) &&
+                   (int32_t)(now - repeat_next_ms) >= 0) {
+            repeat_next_ms = now + 75u;
+            if (music_player_active()) {
+                music_player_press(repeat_key);
+            } else if (ui_menu_active()) {
+                ui_menu_press(repeat_key);
+            } else {
+                rom_menu_press(repeat_key);
+            }
+        } else if (!in_menu) {
+            repeat_key = 0;
         }
         if (music_player_active()) {
             music_player_poll();

@@ -32,6 +32,10 @@ static volatile uint32_t queue_read, queue_write, underruns;
 static volatile uint32_t music_read, music_write;
 static uint32_t viz_energy[18];
 static uint8_t viz_bars[18];
+static uint8_t viz_peaks[18];
+static uint8_t viz_peak_hold[18];
+static int16_t viz_fft_in[256];
+static unsigned viz_fft_pos;
 static uint32_t sent;
 static uint32_t played;
 static uint32_t started;
@@ -343,6 +347,9 @@ bool music_audio_start(unsigned sample_rate, bool use_usb)
     music_use_usb = use_usb;
     memset(viz_energy, 0, sizeof(viz_energy));
     memset(viz_bars, 0, sizeof(viz_bars));
+    memset(viz_peaks, 0, sizeof(viz_peaks));
+    memset(viz_peak_hold, 0, sizeof(viz_peak_hold));
+    viz_fft_pos = 0;
 
     if (use_usb) {
         gpio_write(SPEAKER_AMP, false);
@@ -410,6 +417,10 @@ void music_audio_clear(void)
 {
     music_read = music_write;
     memset(viz_energy, 0, sizeof(viz_energy));
+    memset(viz_bars, 0, sizeof(viz_bars));
+    memset(viz_peaks, 0, sizeof(viz_peaks));
+    memset(viz_peak_hold, 0, sizeof(viz_peak_hold));
+    viz_fft_pos = 0;
 }
 
 unsigned music_audio_free_frames(void)
@@ -422,6 +433,123 @@ unsigned music_audio_queued_frames(void)
     return music_write - music_read;
 }
 
+// Quarter-wave sine table (65 entries, Q15: round(32767 * sin(k * pi / 128))) for 256-pt FFT & Hann window.
+static const int16_t fft_sin_q15[65] = {
+        0,   804,  1608,  2410,  3212,  4011,  4808,  5602,
+     6393,  7179,  7962,  8739,  9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
+    18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
+    27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
+    32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+    32767
+};
+
+static inline int32_t fft_sin256(unsigned idx)
+{
+    idx &= 255u;
+    if (idx <= 64u)  return  fft_sin_q15[idx];
+    if (idx <= 128u) return  fft_sin_q15[128u - idx];
+    if (idx <= 192u) return -fft_sin_q15[idx - 128u];
+    return -fft_sin_q15[256u - idx];
+}
+
+static inline int32_t fft_cos256(unsigned idx)
+{
+    return fft_sin256(idx + 64u);
+}
+
+static uint32_t viz_isqrt(uint32_t x)
+{
+    uint32_t r = 0, bit = 1u << 30;
+    while (bit > x) bit >>= 2;
+    while (bit != 0) {
+        if (x >= r + bit) {
+            x -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return r;
+}
+
+static void viz_compute_fft256(const int16_t samples[256])
+{
+    int32_t re[256];
+    int32_t im[256];
+
+    // Bit-reversed load with Hann window: w(n) = (1 - cos(2*pi*n/256)) / 2
+    for (unsigned i = 0; i < 256u; ++i) {
+        unsigned r = ((i & 0x01u) << 7) | ((i & 0x02u) << 5) |
+                     ((i & 0x04u) << 3) | ((i & 0x08u) << 1) |
+                     ((i & 0x10u) >> 1) | ((i & 0x20u) >> 3) |
+                     ((i & 0x40u) >> 5) | ((i & 0x80u) >> 7);
+        int32_t w = (32768 - fft_cos256(i)) >> 1; // 0..32767
+        re[r] = ((int32_t)samples[i] * w) >> 15;
+        im[r] = 0;
+    }
+
+    // 8-stage radix-2 DIT FFT with 1/2 scaling per stage (overflow-proof).
+    for (unsigned step = 1u; step < 256u; step <<= 1) {
+        unsigned jump = step << 1;
+        unsigned angle_step = 128u / step;
+        for (unsigned group = 0; group < step; ++group) {
+            unsigned ang = group * angle_step;
+            int32_t wr = fft_cos256(ang);
+            int32_t wi = -fft_sin256(ang);
+            for (unsigned pair = group; pair < 256u; pair += jump) {
+                unsigned match = pair + step;
+                int32_t tr = (re[match] * wr - im[match] * wi) >> 15;
+                int32_t ti = (re[match] * wi + im[match] * wr) >> 15;
+                int32_t ur = re[pair];
+                int32_t ui = im[pair];
+                re[pair]  = (ur + tr) >> 1;
+                im[pair]  = (ui + ti) >> 1;
+                re[match] = (ur - tr) >> 1;
+                im[match] = (ui - ti) >> 1;
+            }
+        }
+    }
+
+    // 18 logarithmically spaced frequency bands covering ~188 Hz .. ~14.6 kHz at 48 kHz.
+    static const uint8_t band_start[18] = {
+         1,  2,  3,  4,  5,  6,  8, 10, 12, 15, 18, 22, 27, 33, 40, 48, 57, 67
+    };
+    static const uint8_t band_end[18] = {
+         1,  2,  3,  4,  5,  7,  9, 11, 14, 17, 21, 26, 32, 39, 47, 56, 66, 78
+    };
+    // Progressive high-frequency compensation (Q8: ~0.65x at sub-bass up to ~5.5x at 14 kHz).
+    static const uint16_t band_gain_q8[18] = {
+        165, 185, 205, 230, 255, 290,
+        330, 380, 435, 500, 575, 660,
+        755, 865, 985, 1120, 1260, 1420
+    };
+
+    for (unsigned b = 0; b < 18u; ++b) {
+        uint32_t peak_mag = 0;
+        for (unsigned k = band_start[b]; k <= band_end[b]; ++k) {
+            uint32_t ar = (uint32_t)(re[k] < 0 ? -re[k] : re[k]);
+            uint32_t ai = (uint32_t)(im[k] < 0 ? -im[k] : im[k]);
+            uint32_t hi = ar >= ai ? ar : ai;
+            uint32_t lo = ar >= ai ? ai : ar;
+            uint32_t mag = hi + ((lo * 3u) >> 3); // Fast ~sqrt(re^2+im^2)
+            if (mag > peak_mag) peak_mag = mag;
+        }
+        uint32_t scaled = (peak_mag * band_gain_q8[b]) >> 8;
+        if (scaled > 20u) scaled -= 20u;
+        else scaled = 0;
+
+        if (scaled > viz_energy[b]) {
+            viz_energy[b] = scaled;
+        } else {
+            viz_energy[b] = (viz_energy[b] * 5u + scaled * 3u) >> 3;
+        }
+    }
+}
+
 void music_audio_submit_stereo(const int16_t *stereo, unsigned frames)
 {
     uint32_t write = music_write;
@@ -429,9 +557,6 @@ void music_audio_submit_stereo(const int16_t *stereo, unsigned frames)
     if (frames > avail) {
         frames = avail;
     }
-    // Feed lightweight 18-band pseudo-spectrum energy using 3-band envelope + spatial spread.
-    int32_t prev = 0, lp = 0;
-    uint32_t e_low = 0, e_mid = 0, e_high = 0;
     for (unsigned i = 0; i < frames; ++i) {
         int16_t l = stereo[i * 2u];
         int16_t r = stereo[i * 2u + 1u];
@@ -439,46 +564,14 @@ void music_audio_submit_stereo(const int16_t *stereo, unsigned frames)
         music_queue[idx] = l;
         music_queue[idx + 1u] = r;
 
-        if ((i & 3u) == 0) {
-            int32_t m = ((int32_t)l + (int32_t)r) >> 1;
-            lp += (m - lp) >> 3;
-            int32_t hp = m - prev;
-            int32_t bp = m - lp;
-            prev = m;
-            e_low += (uint32_t)(lp < 0 ? -lp : lp);
-            e_mid += (uint32_t)(bp < 0 ? -bp : bp);
-            e_high += (uint32_t)(hp < 0 ? -hp : hp);
+        viz_fft_in[viz_fft_pos++] = (int16_t)(((int32_t)l + (int32_t)r) >> 1);
+        if (viz_fft_pos >= 256u) {
+            viz_fft_pos = 0;
+            viz_compute_fft256(viz_fft_in);
         }
     }
     __asm__ volatile ("" ::: "memory");
     music_write = write;
-
-    if (frames >= 16u) {
-        unsigned n = frames >> 2;
-        uint32_t low = e_low / n;
-        uint32_t mid = e_mid / n;
-        uint32_t high = e_high / n;
-        static uint32_t phase;
-        phase += 5u;
-        for (unsigned b = 0; b < 18u; ++b) {
-            uint32_t base;
-            if (b < 6u) {
-                base = (low * (6u - b) + mid * b) / 6u;
-            } else if (b < 12u) {
-                base = (mid * (12u - b) + high * (b - 6u)) / 6u;
-            } else {
-                base = (high * (18u - b)) / 6u + (mid >> 3);
-            }
-            // Subtle per-band ripple so adjacent bars look lively.
-            uint32_t ripple = 72u + (((phase + b * 23u) & 31u));
-            uint32_t target = (base * ripple) >> 7;
-            if (target > viz_energy[b]) {
-                viz_energy[b] = target;
-            } else {
-                viz_energy[b] = (viz_energy[b] * 7u + target) >> 3;
-            }
-        }
-    }
 }
 
 unsigned music_audio_usb_pull(int16_t *stereo_out, unsigned max_frames)
@@ -503,22 +596,35 @@ unsigned music_audio_usb_pull(int16_t *stereo_out, unsigned max_frames)
     return n;
 }
 
-void music_audio_get_levels(uint8_t out_bars[18])
+void music_audio_get_levels(uint8_t out_bars[18], uint8_t out_peaks[18])
 {
     for (unsigned b = 0; b < 18u; ++b) {
         if (!music_active || music_paused) {
-            viz_bars[b] = viz_bars[b] > 2u ? (uint8_t)(viz_bars[b] - 2u) : 2u;
+            viz_bars[b] = viz_bars[b] > 2u ? (uint8_t)(viz_bars[b] - 2u) : 0u;
         } else {
-            // Map energy (0..~12000) to 2..23 px bar height.
-            uint32_t h = 2u + (viz_energy[b] / 460u);
-            if (h > 23u) h = 23u;
+            // Square-root perceptual curve maps FFT band magnitude to 0..24 px (8 LED segments).
+            uint32_t rt = viz_isqrt(viz_energy[b] * 16u);
+            uint32_t h = (rt * 24u) / 145u;
+            if (h > 24u) h = 24u;
             if (h >= viz_bars[b]) {
                 viz_bars[b] = (uint8_t)h;
-            } else if (viz_bars[b] > 2u) {
-                viz_bars[b] = (uint8_t)(viz_bars[b] - 1u);
+            } else {
+                viz_bars[b] = viz_bars[b] > 2u ? (uint8_t)(viz_bars[b] - 2u) : 0u;
             }
-            viz_energy[b] = (viz_energy[b] * 7u) >> 3;
+            viz_energy[b] = (viz_energy[b] * 5u) >> 3;
         }
+
+        // Peak-hold tracker: holds ~600 ms (9 UI frames) then drops smoothly 1 px/frame.
+        if (viz_bars[b] >= viz_peaks[b]) {
+            viz_peaks[b] = viz_bars[b];
+            viz_peak_hold[b] = 9u;
+        } else if (viz_peak_hold[b] > 0u) {
+            --viz_peak_hold[b];
+        } else if (viz_peaks[b] > 0u) {
+            --viz_peaks[b];
+        }
+
         out_bars[b] = viz_bars[b];
+        if (out_peaks) out_peaks[b] = viz_peaks[b];
     }
 }

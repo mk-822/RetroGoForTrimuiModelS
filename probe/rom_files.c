@@ -23,7 +23,7 @@ void rom_file_set_crc(uint32_t crc)
 enum RomSystem rom_system(const char *name)
 {
     const char *ext = strrchr(name, '.');
-    char lower[6] = {0};
+    char lower[12] = {0};
     if (!ext || strlen(ext) >= sizeof(lower)) {
         return ROM_NONE;
     }
@@ -31,7 +31,9 @@ enum RomSystem rom_system(const char *name)
         char c = ext[i];
         lower[i] = c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
     }
-    if (!strcmp(lower, ".mp3") || !strcmp(lower, ".flac") || !strcmp(lower, ".spc")) {
+    if (!strcmp(lower, ".mp3") || !strcmp(lower, ".flac") || !strcmp(lower, ".spc") ||
+        !strcmp(lower, ".nsf") || !strcmp(lower, ".m3u") ||
+        !strcmp(lower, ".psf") || !strcmp(lower, ".minipsf")) {
         return ROM_MUSIC;
     }
     if (!strcmp(lower, ".pce")) return ROM_PCE;

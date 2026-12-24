@@ -29,6 +29,6 @@ unsigned music_audio_free_frames(void);
 unsigned music_audio_queued_frames(void);
 void music_audio_submit_stereo(const int16_t *stereo, unsigned frames);
 unsigned music_audio_usb_pull(int16_t *stereo_out, unsigned max_frames);
-void music_audio_get_levels(uint8_t out_bars[18]);
+void music_audio_get_levels(uint8_t out_bars[18], uint8_t out_peaks[18]);
 
 #endif

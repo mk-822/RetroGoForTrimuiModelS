@@ -11,6 +11,8 @@ snes9x2005_commit=a79dfe9047e7fec58808aefe48ad2bf499c7af11
 gpsp_commit=5819380c2ffb0900219d700a382ee68c464ebb99
 genplusgx_commit=51348f65738b0c75f4b8b4488fbc67645e3769af
 dr_libs_commit=dfbebc36e7a17a0f9511798c1bd77d96f0e74413
+nezplay_commit=f9ce17387220612898870e6b4eb9777a2b0e73ea
+sexypsf_commit=bb00cdab16d0089755b813b6332af683bb74e8f7
 
 fetch_dependency() {
     path=$1
@@ -38,6 +40,8 @@ fetch_dependency "$tinyusb/lib/snes9x2005" https://github.com/libretro/snes9x200
 fetch_dependency "$tinyusb/lib/gpsp" https://github.com/libretro/gpsp.git "$gpsp_commit"
 fetch_dependency "$tinyusb/lib/genplusgx" https://github.com/libretro/Genesis-Plus-GX.git "$genplusgx_commit"
 fetch_dependency "$tinyusb/lib/dr_libs" https://github.com/mackron/dr_libs.git "$dr_libs_commit"
+fetch_dependency "$tinyusb/lib/nezplay" https://github.com/BouKiCHi/nezplay.git "$nezplay_commit"
+fetch_dependency "$tinyusb/lib/sexypsf" https://github.com/CoreDumpling/sexypsf.git "$sexypsf_commit"
 
 stage=$tinyusb/examples/model-s-probe
 mkdir -p "$stage/mappers" "$stage/gnuboy" "$stage/gpgx" build
@@ -972,6 +976,10 @@ bool S9xAPULoadSPC(const uint8_t *spc, size_t size)
    snes_dsp_mode = 3; // Full stereo 32 kHz Gaussian + Echo
 
    Settings.HardDisableAudio = false;
+   apu_pending_cycles = 0;
+   reference_time = 0;
+   spc_remainder = 0;
+   memset(&dsp_m, 0, sizeof(dsp_m));
    S9xInitAPU();
    spc_enable_rom(0);
 
@@ -1049,6 +1057,7 @@ void S9xAPUUnloadSPC(void)
       snes_dsp_mode = spc_saved_dsp_mode;
       spc_saved_dsp_mode = -1;
    }
+   memset(&dsp_m, 0, sizeof(dsp_m));
    S9xDeinitAPU();
 }
 """
@@ -1073,6 +1082,116 @@ if cmp -s "$stage/gpgx_loadrom.c.tmp" "$stage/gpgx_loadrom.c"; then
 else
     mv "$stage/gpgx_loadrom.c.tmp" "$stage/gpgx_loadrom.c"
 fi
+# Stage sexypsf with FatFs file I/O, miniz zlib inflate, and non-blocking chunk execution.
+python3 - "$tinyusb/lib/sexypsf" "$stage/sexypsf" <<'PY'
+from pathlib import Path
+import sys
+
+src, dst = map(Path, sys.argv[1:])
+(dst / "spu").mkdir(parents=True, exist_ok=True)
+
+def write_if_changed(path: Path, data: str):
+    if not path.exists() or path.read_text(encoding="utf-8", errors="ignore") != data:
+        path.write_text(data, encoding="utf-8", newline="\n")
+
+for sub in ["", "spu"]:
+    sdir = src / sub if sub else src
+    ddir = dst / sub if sub else dst
+    for item in sdir.glob("*.[ch]"):
+        text = item.read_text(encoding="utf-8", errors="ignore")
+        if sub == "" and item.name == "PsxCommon.h":
+            text = text.replace("#include <zlib.h>", '#include "miniz.h"\n#define uncompress mz_uncompress\ntypedef mz_ulong uLongf;')
+        elif sub == "" and item.name == "PsxMem.h":
+            text = text.replace("#define __PSXMEMORY_H__", '#define __PSXMEMORY_H__\n#include "types.h"')
+        elif sub == "" and item.name == "PsxMem.c":
+            text = text.replace("(u32)&psxP", "(char *)&psxP").replace("(u32)&psxH", "(char *)&psxH").replace("(u32)&psxR", "(char *)&psxR")
+            old_shut = """void psxMemShutdown() {
+\tfree(psxM);
+\tfree(psxP);
+\tfree(psxH);
+\tfree(psxR);
+\tfree(psxMemLUT);
+}"""
+            new_shut = """void psxMemShutdown() {
+\tif (psxM) { free(psxM); psxM = NULL; }
+\tif (psxP) { free(psxP); psxP = NULL; }
+\tif (psxH) { free(psxH); psxH = NULL; }
+\tif (psxR) { free(psxR); psxR = NULL; }
+\tif (psxMemLUT) { free(psxMemLUT); psxMemLUT = NULL; }
+}"""
+            assert old_shut in text, "PsxMemShutdown pattern not found"
+            text = text.replace(old_shut, new_shut)
+        elif sub == "" and item.name == "PsxInterpreter.c":
+            chunk_fn = """
+extern volatile int sexy_chunk_ready;
+int sexy_run_chunk(void) {
+\tsexy_chunk_ready = 0;
+\tunsigned guard = 0;
+\twhile (!sexy_chunk_ready && guard++ < 500000u) {
+\t\tif (!CounterSPURun()) {
+\t\t\treturn 0;
+\t\t}
+\t\tSPUendflush();
+\t\texecI();
+\t}
+\treturn 1;
+}
+"""
+            text = text + chunk_fn
+        elif sub == "" and item.name == "Misc.c":
+            fatfs_shim = """#include "ff.h"
+typedef struct { FIL f; } PSF_FILE;
+static PSF_FILE *psf_fopen(const char *path) {
+    PSF_FILE *pf = (PSF_FILE *)malloc(sizeof(PSF_FILE));
+    if (!pf) return NULL;
+    if (f_open(&pf->f, path, FA_READ) != FR_OK) { free(pf); return NULL; }
+    return pf;
+}
+static size_t psf_fread(void *buf, size_t sz, size_t cnt, PSF_FILE *pf) {
+    UINT rd = 0;
+    if (!pf || sz == 0 || cnt == 0) return 0;
+    if (f_read(&pf->f, buf, (UINT)(sz * cnt), &rd) != FR_OK) return 0;
+    return rd / sz;
+}
+static int psf_fseek(PSF_FILE *pf, long off, int whence) {
+    if (!pf) return -1;
+    FSIZE_t cur = (whence == SEEK_CUR) ? f_tell(&pf->f) : (whence == SEEK_END ? f_size(&pf->f) : 0);
+    int64_t dst = (int64_t)cur + (int64_t)off;
+    if (dst < 0) dst = 0;
+    return f_lseek(&pf->f, (FSIZE_t)dst) == FR_OK ? 0 : -1;
+}
+static char *psf_fgets(char *buf, int maxn, PSF_FILE *pf) {
+    if (!pf || maxn <= 1) return NULL;
+    int i = 0;
+    while (i + 1 < maxn) {
+        char c = 0;
+        UINT rd = 0;
+        if (f_read(&pf->f, &c, 1, &rd) != FR_OK || rd == 0) break;
+        buf[i++] = c;
+        if (c == '\\n') break;
+    }
+    if (i == 0) return NULL;
+    buf[i] = '\\0';
+    return buf;
+}
+static void psf_fclose(PSF_FILE *pf) {
+    if (pf) { f_close(&pf->f); free(pf); }
+}
+"""
+            text = text.replace("FILE *fp;", "PSF_FILE *fp;")
+            text = text.replace('fopen(path,"rb")', "psf_fopen(path)")
+            text = text.replace("fread(", "psf_fread(")
+            text = text.replace("fseek(", "psf_fseek(")
+            text = text.replace("fgets(", "psf_fgets(")
+            text = text.replace("fclose(", "psf_fclose(")
+            text = text.replace('#include "driver.h"', '#include "driver.h"\n' + fatfs_shim)
+            text = text.replace("outlen=1024*1024*2;", "outlen=1024*1024*2+0x800;")
+            text = text.replace('if(memcmp(head,"PSF\\x01",4)) return(0);', 'if(memcmp(head,"PSF\\x01",4)) { psf_fclose(fp); return(0); }')
+            text = text.replace("FreeTags(tmpi->tags);\n\t   free(tmpi);", "if(tmpi) { FreeTags(tmpi->tags); free(tmpi); }")
+            text = text.replace('fprintf(stderr, "Unable to load psflib: %s\\n", tmpfn);', "(void)tmpfn;")
+            text += "\nvoid sexy_shutdown(void) { psxShutdown(); }\n"
+        write_if_changed(ddir / item.name, text)
+PY
 make -C "$stage" -j "${JOBS:-4}"
 cp "$stage/_build/f1c100s/model-s-probe.bin" build/
 cp "$stage/_build/f1c100s/model-s-probe.elf" build/

@@ -9,7 +9,10 @@ enum MusicFormat {
     MUSIC_FMT_NONE = 0,
     MUSIC_FMT_MP3,
     MUSIC_FMT_FLAC,
-    MUSIC_FMT_SPC
+    MUSIC_FMT_SPC,
+    MUSIC_FMT_NSF,
+    MUSIC_FMT_PSF,
+    MUSIC_FMT_M3U
 };
 
 struct MusicInfo {
@@ -24,6 +27,10 @@ struct MusicInfo {
 
 enum MusicFormat music_format_for_name(const char *name);
 bool music_decoder_open(const char *path, unsigned output_rate, struct MusicInfo *info);
+bool music_decoder_open_subtrack(const char *path, unsigned subtrack,
+                                 unsigned dur_override_sec, unsigned fade_override_sec,
+                                 const char *title_override,
+                                 unsigned output_rate, struct MusicInfo *info);
 void music_decoder_close(void);
 bool music_decoder_rewind(void);
 void music_decoder_set_output_rate(unsigned output_rate);

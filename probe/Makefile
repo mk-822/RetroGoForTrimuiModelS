@@ -19,8 +19,14 @@ INC += $(TOP)/lib/emu2149
 INC += $(TOP)/$(RETRO_LIBS)/cJSON $(TOP)/$(RETRO_LIBS)/lodepng
 CFLAGS += -ffile-prefix-map=$(TOP)=tinyusb
 SRC_C += main.c usb_descriptors.c model_s_lcd.c model_s_buttons.c display_test.c
-SRC_C += model_s_audio.c model_s_usb_audio.c music_decoder.c music_player.c model_s_sd.c storage_test.c
+SRC_C += model_s_audio.c model_s_usb_audio.c music_decoder.c music_nsf.c music_psf.c music_player.c model_s_sd.c storage_test.c
 SRC_C += lib/fatfs/source/ff.c lib/fatfs/source/ffunicode.c
+SRC_C += $(RETRO_LIBS)/miniz/miniz.c
+NEZPLAY = lib/nezplay/src/nes
+NEZ_CORE := $(addprefix $(NEZPLAY)/,audiosys.c handler.c m_nsf.c nsf6502.c songinfo.c) \
+            $(addprefix $(NEZPLAY)/device/,logtable.c s_apu.c s_deltat.c s_fds.c s_fds1.c s_fds2.c s_fds3.c s_fme7.c s_logtbl.c s_mmc5.c s_n106.c s_opl.c s_opltbl.c s_psg.c s_vrc6.c s_vrc7.c)
+PSF_CORE := $(addprefix sexypsf/,Misc.c PsxBios.c PsxCounters.c PsxDma.c PsxHLE.c PsxHw.c PsxInterpreter.c PsxMem.c R3000A.c Spu.c spu/spu.c)
+SRC_C += $(NEZ_CORE) $(PSF_CORE)
 SRC_C += model_s_nes.c map069.c
 SRC_C += model_s_gb.c model_s_snes.c model_s_gba.c model_s_md.c model_s_games.c rom_files.c rom_menu.c
 SRC_C += resume.c state_stream.c nes_state.c snes_sa1.c snes_apu_blargg.c gpgx_loadrom.c
@@ -62,9 +68,21 @@ $(OBJ): Makefile
 $(BUILD)/obj/jfdot12x10_asm.o: jfdot12x10.bin
 $(BUILD)/obj/main.o $(BUILD)/obj/model_s_sd.o $(BUILD)/obj/storage_test.o $(BUILD)/obj/rom_files.o $(BUILD)/obj/rom_menu.o $(BUILD)/obj/resume.o \
 $(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/linux_boot.o $(BUILD)/obj/usb_file.o $(BUILD)/obj/sd_expand.o \
-$(BUILD)/obj/music_decoder.o $(BUILD)/obj/music_player.o \
+$(BUILD)/obj/music_decoder.o $(BUILD)/obj/music_nsf.o $(BUILD)/obj/music_psf.o $(BUILD)/obj/music_player.o \
 $(BUILD)/obj/lib/fatfs/source/ff.o $(BUILD)/obj/lib/fatfs/source/ffunicode.o: CFLAGS += -include ffconf.h
 $(BUILD)/obj/music_decoder.o: CFLAGS += -I$(TOP)/$(GPGX)/core/sound/minimp3 -I$(TOP)/lib/dr_libs -O3 -Wno-error -Wno-float-equal -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-cast-align -Wno-shadow -Wno-strict-prototypes -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef -Wno-type-limits
+NEZ_FLAGS := -I$(TOP)/$(NEZPLAY) -I$(TOP)/$(NEZPLAY)/device -I$(TOP)/$(NEZPLAY)/km6502 -I$(TOP)/lib/nezplay/sdlplay \
+             -O3 -fomit-frame-pointer -fcommon -Wno-error -Wno-format -Wno-unused-function -Wno-unused-variable \
+             -Wno-sign-compare -Wno-cast-align -Wno-cast-qual -Wno-shadow -Wno-strict-prototypes \
+             -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef -Wno-float-equal -Wno-implicit-fallthrough
+$(addprefix $(BUILD)/obj/,$(NEZ_CORE:.c=.o)) $(BUILD)/obj/music_nsf.o: CFLAGS += $(NEZ_FLAGS)
+PSF_FLAGS := -Isexypsf -Isexypsf/spu -I$(TOP)/$(RETRO_LIBS)/miniz -include ffconf.h \
+             -DPSS_STYLE=1 -DSPSFVERSION=\"0.4.8\" -DMINIZ_NO_STDIO -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_TIME -DMINIZ_NO_DEFLATE_APIS -DMINIZ_USE_UNALIGNED_LOADS_AND_STORES=0 -DMINIZ_LITTLE_ENDIAN=1 \
+             -O3 -fomit-frame-pointer -fcommon -Wno-error -Wno-format -Wno-unused-function -Wno-unused-variable \
+             -Wno-sign-compare -Wno-cast-align -Wno-cast-qual -Wno-shadow -Wno-strict-prototypes \
+             -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef -Wno-pointer-sign -Wno-implicit-fallthrough -Wno-int-conversion -Wno-incompatible-pointer-types
+$(addprefix $(BUILD)/obj/,$(PSF_CORE:.c=.o)) $(BUILD)/obj/music_psf.o: CFLAGS += $(PSF_FLAGS)
+$(BUILD)/obj/$(RETRO_LIBS)/miniz/miniz.o: CFLAGS += -DMINIZ_NO_STDIO -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_TIME -DMINIZ_NO_DEFLATE_APIS -DMINIZ_USE_UNALIGNED_LOADS_AND_STORES=0 -DMINIZ_LITTLE_ENDIAN=1 -O2 -Wno-error -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-cast-align -Wno-shadow -Wno-strict-prototypes -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef
 $(BUILD)/obj/music_player.o: CFLAGS += -O2
 $(BUILD)/obj/model_s_usb_audio.o: CFLAGS += -O2
 $(addprefix $(BUILD)/obj/,$(NES_CORE:.c=.o)): CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format

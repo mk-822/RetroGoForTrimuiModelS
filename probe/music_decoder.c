@@ -1,4 +1,6 @@
 #include "music_decoder.h"
+#include "music_nsf.h"
+#include "music_psf.h"
 #include "ff.h"
 
 #include "minimp3.h"
@@ -65,6 +67,58 @@ static uint32_t resamp_phase; // 16.16 fixed-point
 static uint32_t resamp_step;
 static bool resamp_eof_in;
 
+// Synth silence detector (catches SPC/NSF/PSF tracks that end in silence or flat DC).
+static int16_t sil_min_l, sil_max_l, sil_min_r, sil_max_r;
+static unsigned sil_win_count;
+static unsigned sil_win_target;
+static unsigned sil_consec_windows;
+static bool sil_had_sound;
+static bool sil_triggered;
+static bool sil_enabled;
+
+static void silence_reset(unsigned sample_rate, bool enabled)
+{
+    sil_min_l = sil_min_r = 32767;
+    sil_max_l = sil_max_r = -32768;
+    sil_win_count = 0;
+    sil_win_target = sample_rate >= 1000u ? (sample_rate / 10u) : 3200u; // 100 ms window
+    sil_consec_windows = 0;
+    sil_had_sound = false;
+    sil_triggered = false;
+    sil_enabled = enabled;
+}
+
+static void silence_feed(const int16_t *stereo, unsigned frames)
+{
+    if (!sil_enabled || sil_triggered) return;
+    for (unsigned i = 0; i < frames; ++i) {
+        int16_t l = stereo[i * 2u];
+        int16_t r = stereo[i * 2u + 1u];
+        if (l < sil_min_l) sil_min_l = l;
+        if (l > sil_max_l) sil_max_l = l;
+        if (r < sil_min_r) sil_min_r = r;
+        if (r > sil_max_r) sil_max_r = r;
+        if (++sil_win_count >= sil_win_target) {
+            int32_t span_l = (int32_t)sil_max_l - (int32_t)sil_min_l;
+            int32_t span_r = (int32_t)sil_max_r - (int32_t)sil_min_r;
+            if (span_l <= 48 && span_r <= 48) {
+                ++sil_consec_windows;
+                if ((sil_had_sound && sil_consec_windows >= 35u) ||
+                    (!sil_had_sound && sil_consec_windows >= 60u)) {
+                    sil_triggered = true;
+                    break;
+                }
+            } else {
+                sil_had_sound = true;
+                sil_consec_windows = 0;
+            }
+            sil_min_l = sil_min_r = 32767;
+            sil_max_l = sil_max_r = -32768;
+            sil_win_count = 0;
+        }
+    }
+}
+
 enum MusicFormat music_format_for_name(const char *name)
 {
     if (!name) return MUSIC_FMT_NONE;
@@ -73,6 +127,9 @@ enum MusicFormat music_format_for_name(const char *name)
     if (strcasecmp(ext, ".mp3") == 0) return MUSIC_FMT_MP3;
     if (strcasecmp(ext, ".flac") == 0) return MUSIC_FMT_FLAC;
     if (strcasecmp(ext, ".spc") == 0) return MUSIC_FMT_SPC;
+    if (strcasecmp(ext, ".nsf") == 0) return MUSIC_FMT_NSF;
+    if (strcasecmp(ext, ".psf") == 0 || strcasecmp(ext, ".minipsf") == 0) return MUSIC_FMT_PSF;
+    if (strcasecmp(ext, ".m3u") == 0) return MUSIC_FMT_M3U;
     return MUSIC_FMT_NONE;
 }
 
@@ -491,7 +548,7 @@ static bool open_spc(void)
         if (text_fmt) {
             uint32_t ps = parse_decimal_field(spc_file_data + 0xA9, 3);
             uint32_t fm = parse_decimal_field(spc_file_data + 0xAC, 5);
-            if (ps >= 10 && ps <= 999) play_sec = ps;
+            if (ps >= 2 && ps <= 999) play_sec = ps;
             if (fm > 0 && fm <= 60000) fade_ms = fm;
             copy_fixed_str(spc_file_data + 0xB1, 32, cur_info.artist, sizeof(cur_info.artist));
         } else {
@@ -502,7 +559,7 @@ static bool open_spc(void)
                           ((uint32_t)spc_file_data[0xAD] << 8) |
                           ((uint32_t)spc_file_data[0xAE] << 16) |
                           ((uint32_t)spc_file_data[0xAF] << 24);
-            if (ps >= 10 && ps <= 999) play_sec = ps;
+            if (ps >= 2 && ps <= 999) play_sec = ps;
             if (fm > 0 && fm <= 60000) fade_ms = fm;
             copy_fixed_str(spc_file_data + 0xB0, 32, cur_info.artist, sizeof(cur_info.artist));
         }
@@ -545,53 +602,16 @@ void music_decoder_set_output_rate(unsigned output_rate)
 {
     if (output_rate == 0) return;
     target_rate = output_rate;
+    if (cur_format == MUSIC_FMT_NSF) {
+        music_nsf_set_rate(output_rate);
+        cur_info.sample_rate = output_rate;
+    }
     if (cur_info.sample_rate > 0) {
         resamp_step = (uint32_t)(((uint64_t)cur_info.sample_rate << 16) / target_rate);
     }
 }
 
-bool music_decoder_open(const char *path, unsigned output_rate, struct MusicInfo *info)
-{
-    music_decoder_close();
-    enum MusicFormat fmt = music_format_for_name(path);
-    if (fmt == MUSIC_FMT_NONE) return false;
-
-    target_rate = output_rate ? output_rate : 48000u;
-    memset(&cur_info, 0, sizeof(cur_info));
-    cur_info.format = fmt;
-
-    // Caller (music_player) owns mounting "0:" for the duration of the session.
-    if (f_open(&stream_file, path, FA_READ) != FR_OK) {
-        music_decoder_close();
-        return false;
-    }
-    file_open = true;
-
-    bool ok = false;
-    if (fmt == MUSIC_FMT_MP3) ok = open_mp3();
-    else if (fmt == MUSIC_FMT_FLAC) ok = open_flac();
-    else if (fmt == MUSIC_FMT_SPC) ok = open_spc();
-
-    if (!ok) {
-        music_decoder_close();
-        return false;
-    }
-
-    if (!cur_info.title[0]) {
-        fallback_title_from_path(path, cur_info.title, sizeof(cur_info.title));
-    }
-    if (!cur_info.artist[0]) {
-        snprintf(cur_info.artist, sizeof(cur_info.artist), "%s",
-                 fmt == MUSIC_FMT_SPC ? "SNES SPC700" : "Unknown Artist");
-    }
-
-    cur_format = fmt;
-    reset_resampler();
-    if (info) *info = cur_info;
-    return true;
-}
-
-void music_decoder_close(void)
+static void close_internal(bool keep_nsf)
 {
     if (flac_dec) {
         drflac_close(flac_dec);
@@ -604,6 +624,12 @@ void music_decoder_close(void)
     if (cur_format == MUSIC_FMT_SPC) {
         S9xAPUUnloadSPC();
     }
+    if (!keep_nsf) {
+        music_nsf_close();
+    }
+    if (cur_format == MUSIC_FMT_PSF) {
+        music_psf_close();
+    }
     if (spc_file_data) {
         free(spc_file_data);
         spc_file_data = NULL;
@@ -615,6 +641,72 @@ void music_decoder_close(void)
     }
     cur_format = MUSIC_FMT_NONE;
     output_frames_played = 0;
+}
+
+bool music_decoder_open_subtrack(const char *path, unsigned subtrack,
+                                 unsigned dur_override_sec, unsigned fade_override_sec,
+                                 const char *title_override,
+                                 unsigned output_rate, struct MusicInfo *info)
+{
+    enum MusicFormat fmt = music_format_for_name(path);
+    close_internal(fmt == MUSIC_FMT_NSF);
+    if (fmt == MUSIC_FMT_NONE || fmt == MUSIC_FMT_M3U) return false;
+
+    target_rate = output_rate ? output_rate : 48000u;
+    memset(&cur_info, 0, sizeof(cur_info));
+    cur_info.format = fmt;
+
+    bool ok = false;
+    if (fmt == MUSIC_FMT_NSF) {
+        ok = music_nsf_open(path, subtrack, target_rate,
+                            dur_override_sec, fade_override_sec,
+                            title_override, &cur_info);
+    } else if (fmt == MUSIC_FMT_PSF) {
+        ok = music_psf_open(path, &cur_info);
+    } else {
+        // Caller (music_player) owns mounting "0:" for the duration of the session.
+        if (f_open(&stream_file, path, FA_READ) != FR_OK) {
+            close_internal(false);
+            return false;
+        }
+        file_open = true;
+        if (fmt == MUSIC_FMT_MP3) ok = open_mp3();
+        else if (fmt == MUSIC_FMT_FLAC) ok = open_flac();
+        else if (fmt == MUSIC_FMT_SPC) ok = open_spc();
+    }
+
+    if (!ok) {
+        close_internal(false);
+        return false;
+    }
+
+    if (!cur_info.title[0]) {
+        fallback_title_from_path(path, cur_info.title, sizeof(cur_info.title));
+    }
+    if (!cur_info.artist[0]) {
+        const char *def_art = "Unknown Artist";
+        if (fmt == MUSIC_FMT_SPC) def_art = "SNES SPC700";
+        else if (fmt == MUSIC_FMT_NSF) def_art = "NES NSF";
+        else if (fmt == MUSIC_FMT_PSF) def_art = "PlayStation PSF";
+        snprintf(cur_info.artist, sizeof(cur_info.artist), "%s", def_art);
+    }
+
+    cur_format = fmt;
+    reset_resampler();
+    bool synth = (fmt == MUSIC_FMT_SPC || fmt == MUSIC_FMT_NSF || fmt == MUSIC_FMT_PSF);
+    silence_reset(cur_info.sample_rate, synth);
+    if (info) *info = cur_info;
+    return true;
+}
+
+bool music_decoder_open(const char *path, unsigned output_rate, struct MusicInfo *info)
+{
+    return music_decoder_open_subtrack(path, 0, 0, 0, NULL, output_rate, info);
+}
+
+void music_decoder_close(void)
+{
+    close_internal(false);
 }
 
 bool music_decoder_rewind(void)
@@ -632,8 +724,14 @@ bool music_decoder_rewind(void)
     } else if (cur_format == MUSIC_FMT_SPC) {
         if (!spc_file_data || !S9xAPULoadSPC(spc_file_data, spc_file_size)) return false;
         spc_gen_frames = 0;
+    } else if (cur_format == MUSIC_FMT_NSF) {
+        if (!music_nsf_rewind()) return false;
+    } else if (cur_format == MUSIC_FMT_PSF) {
+        if (!music_psf_rewind()) return false;
     }
     reset_resampler();
+    bool synth = (cur_format == MUSIC_FMT_SPC || cur_format == MUSIC_FMT_NSF || cur_format == MUSIC_FMT_PSF);
+    silence_reset(cur_info.sample_rate, synth);
     return true;
 }
 
@@ -709,7 +807,7 @@ static unsigned decode_native_stereo(int16_t *out, unsigned max_frames)
     }
 
     if (cur_format == MUSIC_FMT_SPC) {
-        if (spc_gen_frames >= spc_total_frames) {
+        if (sil_triggered || spc_gen_frames >= spc_total_frames) {
             return 0;
         }
         unsigned want = max_frames;
@@ -718,8 +816,7 @@ static unsigned decode_native_stereo(int16_t *out, unsigned max_frames)
         if (want > rem) want = (unsigned)rem;
         S9xAPUGenerateSPC(out, want);
 
-        // Boost SPC gain (~2x with saturation) to match MP3/FLAC loudness and visualizer response,
-        // and apply smooth linear fade-out during the last spc_fade_frames.
+        // Boost SPC gain (~2x with saturation) to match MP3/FLAC loudness and visualizer response.
         for (unsigned i = 0; i < want; ++i) {
             int32_t l = (int32_t)out[i * 2u] * 2;
             int32_t r = (int32_t)out[i * 2u + 1u] * 2;
@@ -727,19 +824,40 @@ static unsigned decode_native_stereo(int16_t *out, unsigned max_frames)
             else if (l < -32768) l = -32768;
             if (r > 32767) r = 32767;
             else if (r < -32768) r = -32768;
-
-            uint32_t pos = spc_gen_frames + i;
-            if (pos >= spc_play_frames && spc_fade_frames > 0) {
-                uint32_t left = spc_total_frames - pos;
-                int32_t gain = (int32_t)((left << 8) / spc_fade_frames);
-                l = (l * gain) >> 8;
-                r = (r * gain) >> 8;
-            }
             out[i * 2u] = (int16_t)l;
             out[i * 2u + 1u] = (int16_t)r;
         }
+
+        silence_feed(out, want);
+
+        // Apply smooth linear fade-out during the last spc_fade_frames.
+        if (spc_gen_frames + want > spc_play_frames && spc_fade_frames > 0) {
+            for (unsigned i = 0; i < want; ++i) {
+                uint32_t pos = spc_gen_frames + i;
+                if (pos >= spc_play_frames) {
+                    uint32_t left = spc_total_frames - pos;
+                    int32_t gain = (int32_t)((left << 8) / spc_fade_frames);
+                    out[i * 2u] = (int16_t)(((int32_t)out[i * 2u] * gain) >> 8);
+                    out[i * 2u + 1u] = (int16_t)(((int32_t)out[i * 2u + 1u] * gain) >> 8);
+                }
+            }
+        }
         spc_gen_frames += want;
         return want;
+    }
+
+    if (cur_format == MUSIC_FMT_NSF) {
+        if (sil_triggered) return 0;
+        unsigned got = music_nsf_read(out, max_frames);
+        if (got > 0) silence_feed(out, got);
+        return got;
+    }
+
+    if (cur_format == MUSIC_FMT_PSF) {
+        if (sil_triggered) return 0;
+        unsigned got = music_psf_read(out, max_frames);
+        if (got > 0) silence_feed(out, got);
+        return got;
     }
 
     return 0;

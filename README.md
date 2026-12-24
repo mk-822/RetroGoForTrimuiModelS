@@ -23,8 +23,8 @@ A fast, bare-metal Retro-Go firmware and music player for the **TRIMUI MODEL S**
 - **Instant Bare-Metal Boot & Auto-Resume** — Powers straight into your last game in under a second. Hold `MENU` on boot to open the launcher.
 - **100% Safe for Stock Firmware** — Boots entirely from microSD and never modifies the internal SPI flash. Remove the card to return to stock at any time.
 - **8-bit / 16-bit / 32-bit Emulation** — Smooth performance on the F1C200S with NES, GB/GBC, SNES (including SA-1 & SuperFX), GBA (with ARM dynarec & built-in open-source BIOS), Mega Drive / Genesis, Game Gear / Master System, and PC Engine.
-- **Built-in Music Player with USB-C DAC Support** — Plays MP3, FLAC, and SPC files with automatic USB-C DAC (UAC 1.0 / 2.0) switching, 48 kHz stereo output, level meter, and a screen-off pocket mode.
-- **Comfortable UX** — Background save states when opening `MENU`, battery save (`.srm`) support, per-system scaling & filter settings, Japanese filename support, and Retro-Go compatible themes.
+- **Built-in Music Player with USB-C DAC Support** — Plays MP3, FLAC, SPC, NSF (incl. VRC7/VRC6/FDS/MMC5/N163/S5B & `.m3u`), and PSF1 (`.psf` / `.minipsf` + `.psflib`) files with automatic USB-C DAC (UAC 1.0 / 2.0) switching, 48 kHz stereo output, 18-band FFT visualizer with peak hold, and a screen-off pocket mode.
+- **Comfortable UX** — Background save states when opening `MENU`, D-pad key repeat across all menus, battery save (`.srm`) support, per-system scaling & filter settings, Japanese filename support, and Retro-Go compatible themes.
 - **Simple Setup & Updates** — Flash the release image once (auto-expands FAT32 to full card capacity on first boot); future updates only require replacing `RETROGO.BIN`.
 
 ### Supported Systems
@@ -38,7 +38,7 @@ A fast, bare-metal Retro-Go firmware and music player for the **TRIMUI MODEL S**
 | Mega Drive / Genesis | `.md`, `.gen`, `.smd` | `Genesis-Plus-GX` | 6-button pad, YM2612 + PSG, `.srm` saves |
 | Game Gear / Master System | `.gg`, `.sms` | `Genesis-Plus-GX` | YM2413 FM audio, `.srm` saves |
 | PC Engine / TurboGrafx-16 | `.pce` | PCE-GO | HuCard only |
-| Music Player | `.mp3`, `.flac`, `.spc` | Built-in | Auto USB-C DAC switching, visualizer, screen-off mode |
+| Music Player | `.mp3`, `.flac`, `.spc`, `.nsf` / `.m3u`, `.psf` / `.minipsf` | Built-in | Auto USB-C DAC switching, 18-band FFT visualizer + peak hold, silence auto-skip, screen-off mode |
 
 ### Installation & Updating
 
@@ -70,7 +70,7 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
     ├── gg/                     # .gg
     ├── sms/                    # .sms
     ├── pce/                    # .pce
-    └── music/                  # .mp3, .flac, .spc (subfolders supported)
+    └── music/                  # .mp3, .flac, .spc, .nsf/.m3u, .psf/.minipsf (subfolders supported)
 ```
 
 ### Controls
@@ -97,8 +97,8 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
 - **ベアメタル超高速起動＆オートレジューム** — Linux を経由せず microSD から約 1 秒未満で起動し、前回遊んでいたゲームの続きからそのまま再開できます。`MENU` を押しながら電源を入れるとランチャーが開きます。
 - **本体フラッシュ無改変で安全** — microSD のみで動作し、本体内蔵 SPI フラッシュの純正ファームウェアは一切書き換えません。カードを抜けばいつでも純正環境に戻ります。
 - **主要レトロゲーム機を幅広くカバー** — NES / FC、GB / GBC、SNES / SFC（SA-1・SuperFX 等対応）、GBA（ARM dynarec 搭載・オープンソース BIOS 内蔵）、メガドライブ、ゲームギア / マスターシステム、PC エンジンに対応します。
-- **USB-C DAC 対応の音楽プレイヤー内蔵** — MP3 / FLAC / SPC 再生に対応。USB-C DAC（UAC 1.0 / 2.0）を挿すだけで 48 kHz ステレオ出力へ自動切替され、レベルメータ表示や画面消灯モードにより超小型プレイヤーとしても使えます。
-- **快適なプレイ機能** — ゲーム中に `MENU` を開くとバックグラウンドで高速ステート保存（操作を止めません）。`.srm` バッテリーセーブ、機種別の画面スケーリング・フィルタ設定、日本語ファイル名表示、[Retro-Go 互換テーマ](https://github.com/ducalex/retro-go/blob/master/THEMING.md)に対応します。
+- **USB-C DAC 対応の音楽プレイヤー内蔵** — MP3 / FLAC / SPC / NSF（VRC7 等の全拡張音源・`.m3u` 対応）/ PSF1（`.psf`・`.minipsf` + `.psflib`）再生に対応。USB-C DAC（UAC 1.0 / 2.0）を挿すだけで 48 kHz ステレオ出力へ自動切替され、ピークホールド付き 18 バンド FFT ビジュアライザや画面消灯モードにより超小型プレイヤーとしても使えます。
+- **快適なプレイ機能** — ゲーム中に `MENU` を開くとバックグラウンドで高速ステート保存（操作を止めません）。メニュー全般での十字キーリピート、`.srm` バッテリーセーブ、機種別の画面スケーリング・フィルタ設定、日本語ファイル名表示、[Retro-Go 互換テーマ](https://github.com/ducalex/retro-go/blob/master/THEMING.md)に対応します。
 - **かんたん導入＆アップデート** — 初回はリリースイメージを microSD に書き込んで起動するだけ（初回起動時に FAT32 をカード全容量へ自動拡張）。アップデートは `RETROGO.BIN` を上書きするだけで完了します。
 
 ### 対応プラットフォーム
@@ -112,7 +112,7 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
 | メガドライブ / Genesis | `.md`, `.gen`, `.smd` | `Genesis-Plus-GX` | 6 ボタンパッド、YM2612 + PSG、`.srm` セーブ対応 |
 | ゲームギア / マスターシステム | `.gg`, `.sms` | `Genesis-Plus-GX` | YM2413 FM 音源、`.srm` セーブ対応 |
 | PC エンジン | `.pce` | PCE-GO | HuCard のみ対応 |
-| 音楽プレイヤー | `.mp3`, `.flac`, `.spc` | 内蔵 | USB-C DAC 自動切替、レベルメータ、画面消灯モード |
+| 音楽プレイヤー | `.mp3`, `.flac`, `.spc`, `.nsf` / `.m3u`, `.psf` / `.minipsf` | 内蔵 | USB-C DAC 自動切替、18 バンド FFT + ピークホールド、無音検出次曲、画面消灯モード |
 
 ### インストール・アップデート
 
@@ -144,7 +144,7 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
     ├── gg/                     # .gg
     ├── sms/                    # .sms
     ├── pce/                    # .pce
-    └── music/                  # .mp3, .flac, .spc（サブフォルダ対応）
+    └── music/                  # .mp3, .flac, .spc, .nsf/.m3u, .psf/.minipsf（サブフォルダ対応）
 ```
 
 ### 操作方法
@@ -194,5 +194,5 @@ Built with:
 - [Retro-Go](https://github.com/ducalex/retro-go) (Nofrendo / Gnuboy / PCE-GO / Theme spec)
 - [libretro/snes9x2005](https://github.com/libretro/snes9x2005) · [libretro/gpsp](https://github.com/libretro/gpsp) · [libretro/Genesis-Plus-GX](https://github.com/libretro/Genesis-Plus-GX)
 - [TinyUSB](https://github.com/hathach/tinyusb) · [allwinner_driver](https://github.com/hathach/allwinner_driver) · [FatFs](https://github.com/abbrev/fatfs) · [emu2149](https://github.com/digital-sound-antiques/emu2149)
-- [dr_libs (`dr_flac`)](https://github.com/mackron/dr_libs) · [minimp3](https://github.com/lieff/minimp3)
+- [dr_libs (`dr_flac`)](https://github.com/mackron/dr_libs) · [minimp3](https://github.com/lieff/minimp3) · [nezplay (NEZplug)](https://github.com/BouKiCHi/nezplay) · [sexyPSF](https://github.com/CoreDumpling/sexypsf) · [miniz](https://github.com/richgel999/miniz)
 - [XBoot TRIMUI board support](https://github.com/xboot/xboot/tree/main/src/arch/arm32/mach-trimui) · [JFドットK12x10](http://jikasei.me/font/jf-dotfont/)

@@ -1,5 +1,6 @@
 #include "music_player.h"
 #include "music_decoder.h"
+#include "music_nsf.h"
 #include "model_s_audio.h"
 #include "model_s_usb_audio.h"
 #include "model_s_buttons.h"
@@ -40,12 +41,21 @@ enum LoopMode {
     LOOP_ONE = 2
 };
 
+struct TrackEntry {
+    char filename[128];
+    char display[96];
+    uint16_t subtrack; // 0 for single-track files, 1-based for NSF subtracks
+    uint16_t dur_sec;  // 0 = default / tag
+    uint8_t  fade_sec; // 0 = default
+};
+
 static bool active;
 static FATFS player_fs;
 static bool player_fs_mounted;
 static unsigned origin_system_tab;
 static char folder_path[ROM_PATH_SIZE];
-static char playlist[PLAYLIST_LIMIT][128];
+static char launch_path[ROM_PATH_SIZE];
+static struct TrackEntry playlist[PLAYLIST_LIMIT];
 static unsigned playlist_count;
 static unsigned list_cursor;
 static unsigned list_first_row;
@@ -347,9 +357,186 @@ static void show_toast(const char *msg, uint32_t duration_ms)
     needs_redraw = true;
 }
 
-static int cmp_names(const void *a, const void *b)
+static int cmp_entries(const void *a, const void *b)
 {
-    return strcasecmp((const char *)a, (const char *)b);
+    const struct TrackEntry *ea = (const struct TrackEntry *)a;
+    const struct TrackEntry *eb = (const struct TrackEntry *)b;
+    return strcasecmp(ea->filename, eb->filename);
+}
+
+static uint16_t parse_m3u_time_sec(const char *s)
+{
+    if (!s || !*s) return 0;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (*s < '0' || *s > '9') return 0;
+    unsigned parts[3] = {0, 0, 0};
+    unsigned n = 0;
+    while (*s && n < 3u) {
+        unsigned v = 0;
+        while (*s >= '0' && *s <= '9') {
+            v = v * 10u + (unsigned)(*s - '0');
+            ++s;
+        }
+        parts[n++] = v;
+        if (*s == ':') { ++s; continue; }
+        break;
+    }
+    unsigned sec = 0;
+    if (n == 1u) sec = parts[0];
+    else if (n == 2u) sec = parts[0] * 60u + parts[1];
+    else if (n == 3u) sec = parts[0] * 3600u + parts[1] * 60u + parts[2];
+    if (sec > 3600u) sec = 3600u;
+    return (uint16_t)sec;
+}
+
+static const char *split_m3u_field(const char *p, char *out, size_t out_sz)
+{
+    size_t len = 0;
+    while (*p && *p != ',' && *p != '\r' && *p != '\n') {
+        if (*p == '\\' && p[1] == ',') {
+            ++p; // unescape \,
+        }
+        if (len + 1 < out_sz) out[len++] = *p;
+        ++p;
+    }
+    out[len] = '\0';
+    while (len > 0 && (unsigned char)out[len - 1] <= ' ') out[--len] = '\0';
+    return (*p == ',') ? (p + 1) : p;
+}
+
+static bool load_m3u_playlist(const char *m3u_path)
+{
+    FIL f;
+    if (f_open(&f, m3u_path, FA_READ) != FR_OK) return false;
+
+    playlist_count = 0;
+    bool saw_zero_track = false;
+    char line[384];
+    while (playlist_count < PLAYLIST_LIMIT) {
+        // Read one line from FatFs.
+        size_t pos = 0;
+        bool eof = false;
+        while (pos + 1 < sizeof(line)) {
+            char c = 0;
+            UINT rd = 0;
+            if (f_read(&f, &c, 1, &rd) != FR_OK || rd == 0) {
+                eof = true;
+                break;
+            }
+            if (c == '\n') break;
+            if (c != '\r') line[pos++] = c;
+        }
+        line[pos] = '\0';
+        if (pos == 0 && eof) break;
+
+        // Trim leading whitespace and UTF-8 BOM.
+        char *s = line;
+        if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) {
+            s += 3;
+        }
+        while (*s == ' ' || *s == '\t') ++s;
+        if (!*s || *s == '#') {
+            if (eof) break;
+            continue;
+        }
+
+        char fspec[160], song_s[24], title_s[96], time_s[24], loop_s[24], fade_s[24];
+        const char *p = split_m3u_field(s, fspec, sizeof(fspec));
+        char *sep = strstr(fspec, "::");
+        struct TrackEntry *e = &playlist[playlist_count];
+        memset(e, 0, sizeof(*e));
+
+        if (sep) {
+            *sep = '\0';
+            snprintf(e->filename, sizeof(e->filename), "%s", fspec);
+            p = split_m3u_field(p, song_s, sizeof(song_s));
+            p = split_m3u_field(p, title_s, sizeof(title_s));
+            p = split_m3u_field(p, time_s, sizeof(time_s));
+            p = split_m3u_field(p, loop_s, sizeof(loop_s));
+            (void)split_m3u_field(p, fade_s, sizeof(fade_s));
+            (void)loop_s;
+
+            unsigned trk = 1;
+            if (song_s[0] == '$') trk = (unsigned)strtoul(song_s + 1, NULL, 16);
+            else if (song_s[0] == '0' && (song_s[1] == 'x' || song_s[1] == 'X')) trk = (unsigned)strtoul(song_s + 2, NULL, 16);
+            else if (song_s[0]) trk = (unsigned)strtoul(song_s, NULL, 10);
+            if (trk == 0) saw_zero_track = true;
+            e->subtrack = (uint16_t)trk;
+            e->dur_sec = parse_m3u_time_sec(time_s);
+            unsigned fsec = parse_m3u_time_sec(fade_s);
+            e->fade_sec = fsec > 60u ? 60u : (uint8_t)fsec;
+            if (title_s[0]) {
+                snprintf(e->display, sizeof(e->display), "%02u %s",
+                         playlist_count + 1u, title_s);
+            } else {
+                snprintf(e->display, sizeof(e->display), "%02u Track #%02u",
+                         playlist_count + 1u, trk);
+            }
+            if (music_format_for_name(e->filename) == MUSIC_FMT_NSF) {
+                ++playlist_count;
+            }
+        } else {
+            enum MusicFormat fmt = music_format_for_name(fspec);
+            if (fmt != MUSIC_FMT_NONE && fmt != MUSIC_FMT_M3U) {
+                snprintf(e->filename, sizeof(e->filename), "%s", fspec);
+                snprintf(e->display, sizeof(e->display), "%s", fspec);
+                ++playlist_count;
+            }
+        }
+        if (eof) break;
+    }
+    f_close(&f);
+
+    if (saw_zero_track) {
+        for (unsigned i = 0; i < playlist_count; ++i) {
+            if (music_format_for_name(playlist[i].filename) == MUSIC_FMT_NSF) {
+                ++playlist[i].subtrack;
+            }
+        }
+    }
+    return playlist_count > 0;
+}
+
+static bool load_nsf_subtracks(const char *nsf_path, const char *nsf_name)
+{
+    // First check for a companion .m3u with the same stem in the same folder.
+    const char *dot = strrchr(nsf_path, '.');
+    if (dot) {
+        char m3u_path[ROM_PATH_SIZE];
+        size_t stem = (size_t)(dot - nsf_path);
+        if (stem + 5 < sizeof(m3u_path)) {
+            memcpy(m3u_path, nsf_path, stem);
+            memcpy(m3u_path + stem, ".m3u", 5);
+            if (load_m3u_playlist(m3u_path)) {
+                return true;
+            }
+        }
+    }
+
+    uint8_t total = 1, start = 1, ext = 0;
+    char hdr_title[40] = {0}, hdr_artist[40] = {0};
+    if (!music_nsf_probe_header(nsf_path, &total, &start,
+                                hdr_title, sizeof(hdr_title),
+                                hdr_artist, sizeof(hdr_artist), &ext)) {
+        return false;
+    }
+    unsigned total_n = total ? (unsigned)total : 1u;
+    if (total_n > PLAYLIST_LIMIT) total_n = PLAYLIST_LIMIT;
+
+    playlist_count = 0;
+    for (unsigned i = 1; i <= total_n; ++i) {
+        struct TrackEntry *e = &playlist[playlist_count++];
+        memset(e, 0, sizeof(*e));
+        snprintf(e->filename, sizeof(e->filename), "%s", nsf_name);
+        if (hdr_title[0]) {
+            snprintf(e->display, sizeof(e->display), "%02u %s #%02u", i, hdr_title, i);
+        } else {
+            snprintf(e->display, sizeof(e->display), "%02u Track #%02u", i, i);
+        }
+        e->subtrack = (uint16_t)i;
+    }
+    playing_idx = (start >= 1u && start <= playlist_count) ? (start - 1u) : 0u;
+    return playlist_count > 0;
 }
 
 static bool scan_folder(const char *file_path)
@@ -360,33 +547,44 @@ static bool scan_folder(const char *file_path)
     if (dir_len >= sizeof(folder_path)) return false;
     memcpy(folder_path, file_path, dir_len);
     folder_path[dir_len] = '\0';
+    snprintf(launch_path, sizeof(launch_path), "%s", file_path);
     const char *target_name = slash + 1;
 
-    playlist_count = 0;
-    DIR dir;
-    if (f_opendir(&dir, folder_path) == FR_OK) {
-        FILINFO info;
-        while (playlist_count < PLAYLIST_LIMIT && f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
-            if ((info.fattrib & (AM_DIR | AM_HID | AM_SYS)) || info.fname[0] == '.') {
-                continue;
-            }
-            if (music_format_for_name(info.fname) == MUSIC_FMT_NONE) {
-                continue;
-            }
-            snprintf(playlist[playlist_count], sizeof(playlist[0]), "%s", info.fname);
-            ++playlist_count;
-        }
-        f_closedir(&dir);
-    }
-
-    if (playlist_count == 0) return false;
-    qsort(playlist, playlist_count, sizeof(playlist[0]), cmp_names);
-
+    enum MusicFormat launch_fmt = music_format_for_name(target_name);
     playing_idx = 0;
-    for (unsigned i = 0; i < playlist_count; ++i) {
-        if (strcasecmp(playlist[i], target_name) == 0) {
-            playing_idx = i;
-            break;
+    if (launch_fmt == MUSIC_FMT_M3U) {
+        if (!load_m3u_playlist(file_path)) return false;
+    } else if (launch_fmt == MUSIC_FMT_NSF) {
+        if (!load_nsf_subtracks(file_path, target_name)) return false;
+    } else {
+        playlist_count = 0;
+        DIR dir;
+        if (f_opendir(&dir, folder_path) == FR_OK) {
+            FILINFO info;
+            while (playlist_count < PLAYLIST_LIMIT && f_readdir(&dir, &info) == FR_OK && info.fname[0]) {
+                if ((info.fattrib & (AM_DIR | AM_HID | AM_SYS)) || info.fname[0] == '.') {
+                    continue;
+                }
+                enum MusicFormat fmt = music_format_for_name(info.fname);
+                if (fmt == MUSIC_FMT_NONE || fmt == MUSIC_FMT_M3U) {
+                    continue;
+                }
+                struct TrackEntry *e = &playlist[playlist_count++];
+                memset(e, 0, sizeof(*e));
+                snprintf(e->filename, sizeof(e->filename), "%s", info.fname);
+                snprintf(e->display, sizeof(e->display), "%s", info.fname);
+            }
+            f_closedir(&dir);
+        }
+
+        if (playlist_count == 0) return false;
+        qsort(playlist, playlist_count, sizeof(playlist[0]), cmp_entries);
+
+        for (unsigned i = 0; i < playlist_count; ++i) {
+            if (strcasecmp(playlist[i].filename, target_name) == 0) {
+                playing_idx = i;
+                break;
+            }
         }
     }
     list_cursor = playing_idx;
@@ -406,14 +604,21 @@ static void sync_list_scroll(void)
 static bool open_track(unsigned idx, bool autoplay)
 {
     if (idx >= playlist_count) return false;
+    const struct TrackEntry *e = &playlist[idx];
     char full_path[ROM_PATH_SIZE];
-    snprintf(full_path, sizeof(full_path), "%s/%s", folder_path, playlist[idx]);
+    snprintf(full_path, sizeof(full_path), "%s/%s", folder_path, e->filename);
 
     music_audio_set_paused(true);
     music_audio_clear();
 
+    const char *title_override = NULL;
+    if (e->subtrack > 0 && strlen(e->display) > 3 && e->display[2] == ' ') {
+        title_override = e->display + 3;
+    }
+
     unsigned out_rate = usb_audio_connected() ? usb_audio_sample_rate() : 48000u;
-    if (!music_decoder_open(full_path, out_rate, &track_info)) {
+    if (!music_decoder_open_subtrack(full_path, e->subtrack, e->dur_sec, e->fade_sec,
+                                     title_override, out_rate, &track_info)) {
         show_toast("読込エラー", 2000);
         playing = false;
         return false;
@@ -424,8 +629,9 @@ static bool open_track(unsigned idx, bool autoplay)
     sync_list_scroll();
 
     // Persist last opened track immediately so powering off mid-playback remembers this file.
-    if (strncmp(full_path, "0:/Roms/", 8) == 0) {
-        resume_mark_linux(full_path, origin_system_tab, 0);
+    const char *mark_path = (e->subtrack > 0 && launch_path[0]) ? launch_path : full_path;
+    if (strncmp(mark_path, "0:/Roms/", 8) == 0) {
+        resume_mark_linux(mark_path, origin_system_tab, 0);
     }
     if (prefs_dirty) {
         save_music_prefs();
@@ -525,7 +731,7 @@ static void draw_player(void)
         if (is_play) {
             draw_bitmap(px, 12, ry + 5, icon_play_sm, 7, fg);
         }
-        draw_text_ellipsis(px, 20, ry + 3, 128, playlist[idx], fg);
+        draw_text_ellipsis(px, 20, ry + 3, 128, playlist[idx].display, fg);
     }
 
     // Scrollbar
@@ -557,17 +763,25 @@ static void draw_player(void)
     draw_text_ellipsis(px, 166, 56, 142, track_info.title, text);
     draw_text_ellipsis(px, 166, 71, 142, track_info.artist, list_fg);
 
-    // 18-band real-time visualizer (x=166..307, y=88..113, w=142, h=26)
+    // 18-band real-time FFT visualizer with peak hold (x=166..307, y=88..113, w=142, h=26)
     screen_rect(px, 166, 88, 142, 26, bg);
     uint8_t bars[18];
-    music_audio_get_levels(bars);
+    uint8_t peaks[18];
+    music_audio_get_levels(bars, peaks);
     for (unsigned bi = 0; bi < 18u; ++bi) {
         unsigned bx = 169u + bi * 7u + (bi / 2u);
         if (bx + 5u > 306u) break;
         unsigned bh = bars[bi];
         for (unsigned seg = 0; seg < bh; seg += 3u) {
             unsigned sy = 88u + 26u - 3u - seg;
-            screen_rect(px, bx, sy, 5, 2, seg >= 17u ? spk_fg : accent);
+            screen_rect(px, bx, sy, 5, 2, seg >= 18u ? spk_fg : accent);
+        }
+        unsigned pk = peaks[bi];
+        if (pk >= 2u) {
+            unsigned pseg = ((pk - 1u) / 3u) * 3u;
+            if (pseg > 21u) pseg = 21u;
+            unsigned py = 88u + 26u - 3u - pseg;
+            screen_rect(px, bx, py, 5, 2, text);
         }
     }
 
