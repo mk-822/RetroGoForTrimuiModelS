@@ -10,6 +10,7 @@ emu2149_commit=441f3dc295a9b82db16921461f0678b483db8304
 snes9x2005_commit=a79dfe9047e7fec58808aefe48ad2bf499c7af11
 gpsp_commit=5819380c2ffb0900219d700a382ee68c464ebb99
 genplusgx_commit=51348f65738b0c75f4b8b4488fbc67645e3769af
+dr_libs_commit=dfbebc36e7a17a0f9511798c1bd77d96f0e74413
 
 fetch_dependency() {
     path=$1
@@ -36,6 +37,7 @@ fetch_dependency "$tinyusb/lib/emu2149" https://github.com/digital-sound-antique
 fetch_dependency "$tinyusb/lib/snes9x2005" https://github.com/libretro/snes9x2005.git "$snes9x2005_commit"
 fetch_dependency "$tinyusb/lib/gpsp" https://github.com/libretro/gpsp.git "$gpsp_commit"
 fetch_dependency "$tinyusb/lib/genplusgx" https://github.com/libretro/Genesis-Plus-GX.git "$genplusgx_commit"
+fetch_dependency "$tinyusb/lib/dr_libs" https://github.com/mackron/dr_libs.git "$dr_libs_commit"
 
 stage=$tinyusb/examples/model-s-probe
 mkdir -p "$stage/mappers" "$stage/gnuboy" "$stage/gpgx" build
@@ -953,6 +955,107 @@ text = replace_once(
     "   S9xResetAPU();\n\n   spc_copy_state(&ptr, to_apu_from_state);",
     "   S9xResetAPU();\n   apu_pending_cycles = 0;\n\n   spc_copy_state(&ptr, to_apu_from_state);",
 )
+
+spc_player_api = """
+static int spc_saved_dsp_mode = -1;
+
+bool S9xAPULoadSPC(const uint8_t *spc, size_t size)
+{
+   int32_t i;
+   if (!spc || size < 0x10180u)
+      return false;
+   if (memcmp(spc, "SNES-SPC700 Sound File Data", 27) != 0)
+      return false;
+
+   if (spc_saved_dsp_mode < 0)
+      spc_saved_dsp_mode = snes_dsp_mode;
+   snes_dsp_mode = 3; // Full stereo 32 kHz Gaussian + Echo
+
+   Settings.HardDisableAudio = false;
+   S9xInitAPU();
+   spc_enable_rom(0);
+
+   memcpy(m.ram.ram, spc + 0x100, 0x10000);
+   if (size >= 0x10200u)
+      memcpy(m.hi_ram, spc + 0x101C0, ROM_SIZE);
+   else
+      memcpy(m.hi_ram, m.ram.ram + ROM_ADDR, ROM_SIZE);
+
+   memcpy(m.smp_regs[0], &m.ram.ram[0xF0], REG_COUNT);
+   memcpy(m.smp_regs[1], m.smp_regs[0], REG_COUNT);
+   m.smp_regs[1][R_TEST    ] = 0;
+   m.smp_regs[1][R_CONTROL ] = 0;
+   m.smp_regs[1][R_T0TARGET] = 0;
+   m.smp_regs[1][R_T1TARGET] = 0;
+   m.smp_regs[1][R_T2TARGET] = 0;
+   m.smp_regs[0][R_TEST    ] = 0x0A;
+   m.smp_regs[0][R_CONTROL ] &= 0x87;
+
+   m.cpu_regs.pc  = (int32_t)(spc[0x25] | ((uint32_t)spc[0x26] << 8));
+   m.cpu_regs.a   = spc[0x27];
+   m.cpu_regs.x   = spc[0x28];
+   m.cpu_regs.y   = spc[0x29];
+   m.cpu_regs.psw = spc[0x2A];
+   m.cpu_regs.sp  = spc[0x2B];
+
+   m.spc_time     = 0;
+   m.dsp_time     = CLOCKS_PER_SAMPLE + 1;
+   m.extra_clocks = 0;
+   m.tempo        = TEMPO_UNIT;
+   spc_set_tempo(m.tempo);
+
+   for (i = 0; i < TIMER_COUNT; i++)
+   {
+      Timer *t = &m.timers[i];
+      t->next_time = 1;
+      t->divider   = 0;
+      t->period    = IF_0_THEN_256(m.smp_regs[0][R_T0TARGET + i]);
+      t->enabled   = (m.smp_regs[0][R_CONTROL] >> i) & 1;
+      t->counter   = m.smp_regs[1][R_T0OUT + i] & 0x0F;
+   }
+   spc_enable_rom(m.smp_regs[0][R_CONTROL] & 0x80);
+   spc_reset_buffer();
+
+   memcpy(dsp_m.regs, spc + 0x10100, REGISTER_COUNT);
+   dsp_m.regs[R_ENDX] = 0;
+   for (i = VOICE_COUNT; --i >= 0; )
+   {
+      dsp_voice_t *v = &dsp_m.voices[i];
+      v->brr_offset = 1;
+      v->vbit       = 1 << i;
+      v->regs       = &dsp_m.regs[i * 0x10];
+   }
+   dsp_m.new_kon = dsp_m.regs[R_KON];
+   dsp_m.t_dir   = dsp_m.regs[R_DIR];
+   dsp_m.t_esa   = dsp_m.regs[R_ESA];
+   dsp_soft_reset_common();
+   dsp_m.regs[R_FLG] = spc[0x10100 + R_FLG] & ~0x80;
+   return true;
+}
+
+void S9xAPUGenerateSPC(int16_t *stereo_out, unsigned frame_count)
+{
+   if (!stereo_out || !frame_count)
+      return;
+   spc_set_output(stereo_out, (int32_t)(frame_count * 2u));
+   spc_end_frame((int32_t)(frame_count * CLOCKS_PER_SAMPLE));
+   m.extra_clocks &= CLOCKS_PER_SAMPLE - 1;
+}
+
+void S9xAPUUnloadSPC(void)
+{
+   if (spc_saved_dsp_mode >= 0)
+   {
+      snes_dsp_mode = spc_saved_dsp_mode;
+      spc_saved_dsp_mode = -1;
+   }
+   S9xDeinitAPU();
+}
+"""
+end_idx = text.rfind("\n#endif")
+if end_idx < 0:
+    raise SystemExit("final #endif not found in snes_apu_blargg.c")
+text = text[:end_idx] + spc_player_api + text[end_idx:]
 
 with open(dst_path, "w", encoding="utf-8", newline="\n") as f:
     f.write(text)

@@ -23,13 +23,16 @@ void rom_file_set_crc(uint32_t crc)
 enum RomSystem rom_system(const char *name)
 {
     const char *ext = strrchr(name, '.');
-    char lower[5] = {0};
+    char lower[6] = {0};
     if (!ext || strlen(ext) >= sizeof(lower)) {
         return ROM_NONE;
     }
     for (unsigned i = 0; ext[i]; ++i) {
         char c = ext[i];
         lower[i] = c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+    }
+    if (!strcmp(lower, ".mp3") || !strcmp(lower, ".flac") || !strcmp(lower, ".spc")) {
+        return ROM_MUSIC;
     }
     if (!strcmp(lower, ".pce")) return ROM_PCE;
     if (strcmp(lower, ".nes") == 0) {

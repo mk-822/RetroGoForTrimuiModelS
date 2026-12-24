@@ -18,4 +18,17 @@ unsigned speaker_pcm_queued(void);
 void speaker_pcm_submit(const int16_t *samples, unsigned count);
 uint32_t speaker_pcm_underruns(void);
 
+// High-rate stereo audio backend for the music player (internal speaker or USB DAC).
+bool music_audio_start(unsigned sample_rate, bool use_usb);
+void music_audio_stop(void);
+bool music_audio_set_route(unsigned sample_rate, bool use_usb);
+void music_audio_set_paused(bool paused);
+void music_audio_set_volume_pct(unsigned usb_pct, unsigned spk_pct);
+void music_audio_clear(void);
+unsigned music_audio_free_frames(void);
+unsigned music_audio_queued_frames(void);
+void music_audio_submit_stereo(const int16_t *stereo, unsigned frames);
+unsigned music_audio_usb_pull(int16_t *stereo_out, unsigned max_frames);
+void music_audio_get_levels(uint8_t out_bars[18]);
+
 #endif

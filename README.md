@@ -15,6 +15,7 @@ microSD から直接起動し、保存状態に応じてゲームを再開する
   | `.gg`、`.sms` | Game Gear / Master System | `libretro/Genesis-Plus-GX` | 160×144 / 256×192 ネイティブ RGB565、YM2413 FM 音源、`.srm` バッテリーセーブ対応 |
   | `.md`、`.gen`、`.smd` | Mega Drive / Genesis | `libretro/Genesis-Plus-GX` | 6 ボタンパッド、YM2612 + PSG（モノラル Blip Buffer）、`.srm` バッテリーセーブ対応 |
   | `.pce` | PC Engine / TurboGrafx-16 | Retro-Go PCE-GO | HuCard、MENU 保存・復帰。CD-ROM² は対象外 |
+  | `.mp3`、`.flac`、`.spc` | 音楽プレイヤー | 内蔵プレイヤー（`minimp3` / `dr_flac` / Blargg SPC700） | USB-C DAC（UAC 1.0 / 2.0）自動切替、48 kHz ステレオ出力、リアルタイムレベルメータ、画面消灯（`MENU` で復帰） |
 
 - **高速化・64 MB RAM 活用**
   - CPU 720 MHz 駆動、64 MB MMU マッピング + 48 MB ヒープ。
@@ -66,7 +67,7 @@ microSD から直接起動し、保存状態に応じてゲームを再開する
 | 非圧縮 | 3,369,148 B | 1,168 ms | 166 ms | 1,334 ms |
 | LZ4 | 1,294,412 B | 597 ms | 166 ms | 763 ms |
 
-必要な外部依存（TinyUSB、Allwinner ドライバ、FatFs、Retro-Go、emu2149、snes9x2005、gpSP）は固定コミットで `.deps/` 以下へ自動取得されます。
+必要な外部依存（TinyUSB、Allwinner ドライバ、FatFs、Retro-Go、emu2149、snes9x2005、gpSP、dr_libs）は固定コミットで `.deps/` 以下へ自動取得されます。
 
 ## RAM 起動（FEL モード）
 
@@ -144,6 +145,7 @@ USB シリアルで SNES は `snesperf`、MD・GG・SMS は `mdperf` を送信�
 - `/Roms/gg/`, `/Roms/sms/` — Game Gear / Master System ROM (`.gg`, `.sms`)
 - `/Roms/md/` — Mega Drive / Genesis ROM (`.md`, `.gen`, `.smd`)
 - `/Roms/pce/` — PC Engine HuCard (`.pce`)
+- `/Roms/music/` — 音楽プレイヤー用ファイル（`.mp3`, `.flac`, `.spc`）。任意のフォルダからでも開けます。
 - `/Roms/psx/` — PCSX ReARMed 用ディスクイメージ。実験機能で別途 Linux 起動ファイルが必要です。
 - `/Roms/easyrpg/<ゲーム名>/` — RPG_RT.ldb を含むプロジェクト。共通 RTP は `/Roms/easyrpg/rtp/` に置きます。
 - `/bios/gba_bios.bin` (任意) — 実機 GBA BIOS（未配置時は内蔵のオープンソース BIOS を自動使用）
@@ -176,7 +178,11 @@ Linux の診断ログは Retro-Go の一覧に戻ってから USB シリアル�
   - `MENU` — ゲーム内メニューを開く（開くと同時に非同期セーブ開始）
   - GBA の `X` / `Y` — Turbo A / Turbo B
   - Mega Drive の 6 ボタン配置 — `Y=A`、`B=B`、`A=C`、`L=X`、`X=Y`、`R=Z`、`START=START`、`SELECT=MODE`
-  - `L + R + MENU` — FEL モードへ復帰
+- **音楽プレイヤー**:
+  - 同フォルダの `.mp3` / `.flac` / `.spc` を左半分に一覧表示、右半分に曲情報・出力先（`USB DAC` / `SPEAKER`）・レベルメータ・6 ボタンコンパネ（前へ / 停止・再生 / 次へ / 順再生・全曲・1 曲ループ / 画面消灯 / 終了）を表示します。
+  - USB-C DAC を挿抜すると出力先が自動で切り替わり、抜去時は一時停止します。音量（0〜100%、5% 刻み）は USB DAC と内蔵スピーカーで個別に保存され（`0:/RGMUSIC.BIN`）、ヘッダー音量フォーカス時の左右キーまたは `L` / `R` ボタンで調整できます。
+  - 画面消灯中は誤操作防止のため `MENU` ボタンのみで復帰します。再生中に電源を切った場合も、最後に開いた曲の位置を記憶します。
+- **共通**: `L + R + MENU` — FEL モードへ復帰
 
 ## ライセンス・謝辞
 
@@ -191,5 +197,6 @@ Linux の診断ログは Retro-Go の一覧に戻ってから USB シリアル�
 - [libretro/Genesis-Plus-GX](https://github.com/libretro/Genesis-Plus-GX) (Non-Commercial / GPL-2.0)
 - [TinyUSB](https://github.com/hathach/tinyusb) (MIT) & [allwinner_driver](https://github.com/hathach/allwinner_driver)
 - [FatFs](https://github.com/abbrev/fatfs) (FatFs License) & [emu2149](https://github.com/digital-sound-antiques/emu2149) (MIT)
+- [dr_libs (`dr_flac`)](https://github.com/mackron/dr_libs) (Public Domain / MIT-0) & [minimp3](https://github.com/lieff/minimp3) (CC0)
 - [XBoot TRIMUI ボード設定](https://github.com/xboot/xboot/tree/main/src/arch/arm32/mach-trimui) (MIT)
 - [JFドットK12x10](http://jikasei.me/font/jf-dotfont/)

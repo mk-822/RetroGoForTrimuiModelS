@@ -117,6 +117,16 @@ void lcd_set_brightness(unsigned level)
     MMIO32(PWM + 0x08) = (479u << 16) | (48u * level);
 }
 
+void lcd_set_backlight(bool on)
+{
+    if (!lcd_ready) return;
+    if (on) {
+        backlight_on();
+    } else {
+        backlight_off();
+    }
+}
+
 static void scanout_buffer(unsigned index, bool rgb565_mode)
 {
     uint32_t address = (uint32_t)(uintptr_t)framebuffer[index];

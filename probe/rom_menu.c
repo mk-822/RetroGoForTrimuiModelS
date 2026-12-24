@@ -10,6 +10,7 @@
 #include "ui_theme.h"
 #include "battery.h"
 #include "linux_boot.h"
+#include "music_player.h"
 #include "ui_settings.h"
 
 #include <stdbool.h>
@@ -44,6 +45,7 @@ static const struct {
     {"pce", "tg16", "PC ENGINE"},
     {"psx", "ps", "PLAYSTATION"},
     {"easyrpg", NULL, "EasyRPG"},
+    {"music", NULL, "MUSIC"},
     {"", NULL, "ALL FOLDERS"},
 };
 enum { SYSTEM_COUNT = sizeof(systems) / sizeof(systems[0]) };
@@ -354,6 +356,13 @@ void rom_menu_press(uint16_t pressed)
         } else if (entries[cursor].folder) {
             strcpy(directory, path);
             scan();
+        } else if (rom_system(entries[cursor].name) == ROM_MUSIC) {
+            strcpy(message, "LOADING");
+            rom_menu_draw();
+            if (!music_player_start(path, system_cursor)) {
+                strcpy(message, "COULD NOT OPEN AUDIO");
+                rom_menu_draw();
+            }
         } else {
             strcpy(message, "LOADING");
             rom_menu_draw();

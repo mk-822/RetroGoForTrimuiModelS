@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "bsp/board_api.h"
@@ -10,8 +11,11 @@
 #include "model_s_snes.h"
 #include "model_s_md.h"
 #include "battery.h"
+#include "ff.h"
 #include "linux_boot.h"
 #include "model_s_sd.h"
+#include "model_s_usb_audio.h"
+#include "music_player.h"
 #include "rom_menu.h"
 #include "rom_files.h"
 #include "resume.h"
@@ -36,6 +40,7 @@ static void send_line(const char *line)
 static void return_to_fel(void)
 {
     resume_finish();
+    music_player_stop();
     model_s_game_stop();
     speaker_stop();
     sd_shutdown();
@@ -84,16 +89,20 @@ int main(void)
     char command[ROM_PATH_SIZE + 6];
     size_t length = 0;
     while (true) {
-        tud_task();
+        if (!music_player_active()) {
+            tud_task();
+        }
         lcd_poll();
         uint32_t now = tusb_time_millis_api();
         speaker_poll(now);
         battery_poll(now);
-        usb_file_poll(now, tud_cdc_ready());
+        if (!music_player_active()) {
+            usb_file_poll(now, tud_cdc_ready());
+        }
         if (suppress_boot_menu && !buttons_boot_menu_held()) {
             suppress_boot_menu = false;
         }
-        if (!usb_file_active() && buttons_poll(now)) {
+        if ((music_player_active() || !usb_file_active()) && buttons_poll(now)) {
             struct ModelSButtons keys = buttons_state();
             uint16_t newly_held = keys.held & ~previous_buttons;
             if (suppress_boot_menu) {
@@ -103,7 +112,9 @@ int main(void)
             if ((keys.held & fel_buttons) == fel_buttons) {
                 return_to_fel();
             }
-            if (ui_menu_active()) {
+            if (music_player_active()) {
+                music_player_press(newly_held);
+            } else if (ui_menu_active()) {
                 ui_menu_press(newly_held);
                 wait_release = !ui_menu_active();
             } else if (model_s_game_running()) {
@@ -132,6 +143,10 @@ int main(void)
             if (!keys.held) {
                 wait_release = false;
             }
+        }
+        if (music_player_active()) {
+            music_player_poll();
+            continue;
         }
         if (!ui_menu_active()) {
             uint16_t game_buttons = wait_release ? 0 : previous_buttons;
@@ -231,6 +246,43 @@ int main(void)
                 snprintf(reply, sizeof(reply), "audio=%s samples=%lu\r\n",
                          speaker_status(), (unsigned long)speaker_samples());
                 send_line(reply);
+            } else if (!overflow && strcmp(command, "usbaudio") == 0) {
+                char reply[MAX_REPLY], diag[136];
+                usb_audio_diag(diag, sizeof(diag));
+                snprintf(reply, sizeof(reply), "%s\r\n", diag);
+                send_line(reply);
+            } else if (!overflow && strncmp(command, "usbcfg ", 7) == 0) {
+                unsigned off = (unsigned)strtoul(command + 7, NULL, 10);
+                uint16_t clen = 0;
+                const uint8_t *cfg = usb_audio_last_cfg(&clen);
+                if (off >= clen) {
+                    send_line("usbcfg=end\r\n");
+                } else {
+                    char reply[MAX_REPLY];
+                    unsigned n = clen - off;
+                    if (n > 48u) n = 48u;
+                    int pos = snprintf(reply, sizeof(reply), "usbcfg %u/%u ", off, (unsigned)clen);
+                    for (unsigned i = 0; i < n && pos + 3 < (int)sizeof(reply); ++i) {
+                        pos += snprintf(reply + pos, sizeof(reply) - (size_t)pos, "%02x", cfg[off + i]);
+                    }
+                    snprintf(reply + pos, sizeof(reply) - (size_t)pos, "\r\n");
+                    send_line(reply);
+                }
+            } else if (!overflow && strcmp(command, "usblog") == 0) {
+                static FATFS logfs;
+                FIL lf;
+                char buf[MAX_REPLY - 4];
+                if (f_mount(&logfs, "0:", 1) == FR_OK && f_open(&lf, "0:/USBAUDIO.LOG", FA_READ) == FR_OK) {
+                    UINT rd = 0;
+                    f_read(&lf, buf, sizeof(buf) - 1, &rd);
+                    buf[rd] = '\0';
+                    f_close(&lf);
+                    f_mount(NULL, "0:", 0);
+                    send_line(buf[0] ? buf : "usblog=empty\r\n");
+                } else {
+                    f_mount(NULL, "0:", 0);
+                    send_line("usblog=missing\r\n");
+                }
             } else if (!overflow && (strcmp(command, "sd") == 0 || strcmp(command, "rom") == 0 ||
                                      strcmp(command, "romfull") == 0)) {
                 char reply[MAX_REPLY];

@@ -13,6 +13,7 @@ void lcd_finish_wake(void);
 void lcd_poll(void);
 void lcd_shutdown(void);
 void lcd_set_brightness(unsigned level);
+void lcd_set_backlight(bool on);
 void lcd_copy_visible(uint32_t *destination);
 uint32_t lcd_vblanks(void);
 bool lcd_frame_pending(void);

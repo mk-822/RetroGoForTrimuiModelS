@@ -1,7 +1,9 @@
 #include "model_s_audio.h"
 #include "model_s_gpio.h"
+#include "model_s_usb_audio.h"
 #include "tusb.h"
 #include "f1c100s-irq.h"
+#include <string.h>
 
 enum {
     CODEC = 0x01c23c00, DAC_CONTROL = 0x00, DAC_FIFO_CONTROL = 0x04,
@@ -11,24 +13,40 @@ enum {
     AUDIO_RESET = 0x01c202d0, NOTE_SAMPLES = 5600,
     GAP_SAMPLES = 8000, CHIME_SAMPLES = 2 * NOTE_SAMPLES + GAP_SAMPLES,
     TIMER = 0x01c20c00, PCM_QUEUE = 2048,
+    MUSIC_QUEUE = 4096, // Stereo frames (~85 ms at 48 kHz)
     SPEAKER_AMP = PIN(GPIO_A, 1)
 };
 
 static bool active;
 static bool pcm_active;
+static bool music_active;
+static bool music_use_usb;
 static volatile bool pcm_paused;
+static volatile bool music_paused;
 static unsigned speaker_volume = 8;
+static volatile unsigned music_usb_vol_pct = 40;
+static volatile unsigned music_spk_vol_pct = 75;
 static int16_t queue[PCM_QUEUE];
+static int16_t music_queue[MUSIC_QUEUE * 2];
 static volatile uint32_t queue_read, queue_write, underruns;
+static volatile uint32_t music_read, music_write;
+static uint32_t viz_energy[18];
+static uint8_t viz_bars[18];
 static uint32_t sent;
 static uint32_t played;
 static uint32_t started;
 static const char *status = "idle";
 
-static bool codec_start(void)
+static bool codec_start_rate(unsigned rate)
 {
     // Codec clock and analog routing for the MODEL S internal speaker.
-    MMIO32(AUDIO_PLL) = (1u << 31) | (0x55u << 8) | 0x14u;
+    // 24.576 MHz for 48/16 kHz (N=85, M=20); 22.579 MHz for 44.1 kHz (N=78, M=20).
+    uint32_t pll = (rate == 44100u)
+        ? ((1u << 31) | (0x4eu << 8) | 0x14u)
+        : ((1u << 31) | (0x55u << 8) | 0x14u);
+    uint32_t dac_fs = (rate == 16000u) ? 3u : 0u;
+
+    MMIO32(AUDIO_PLL) = pll;
     uint32_t start = tusb_time_millis_api();
     while (!(MMIO32(AUDIO_PLL) & (1u << 28))) {
         if (tusb_time_millis_api() - start >= 20) {
@@ -52,7 +70,7 @@ static bool codec_start(void)
     }
     // The stock driver leaves HPCOM floating and feeds both output amps directly from the DACs.
     MMIO32(CODEC + DAC_MIXER) = (1u << 15) | 63u;
-    MMIO32(CODEC + DAC_FIFO_CONTROL) = (3u << 29) | (1u << 24) | (3u << 21) |
+    MMIO32(CODEC + DAC_FIFO_CONTROL) = (dac_fs << 29) | (1u << 24) | (3u << 21) |
                                       (15u << 8) | (1u << 6) | 1u;
     MMIO32(CODEC + DAC_CONTROL) = 1u << 31;
     MMIO32(CODEC + DAC_MIXER) |= (3u << 30) | (3u << 26) | (1u << 17) | (1u << 9);
@@ -61,6 +79,11 @@ static bool codec_start(void)
     gpio_write(SPEAKER_AMP, true);
     gpio_function(SPEAKER_AMP, PIN_OUTPUT);
     return true;
+}
+
+static bool codec_start(void)
+{
+    return codec_start_rate(16000u);
 }
 
 bool speaker_start(void)
@@ -226,4 +249,276 @@ void speaker_pcm_submit(const int16_t *samples, unsigned count)
 uint32_t speaker_pcm_underruns(void)
 {
     return underruns;
+}
+
+static inline int32_t music_gain_q15(bool usb)
+{
+    // 0%..100% in 5% steps (21 entries).
+    // USB DAC 100% = 3584/32768 (~28/256, matching previous 3/8 max) with perceptual taper.
+    static const uint16_t usb_q15[21] = {
+           0,   45,   80,  125,  180,  250,  335,  435,  555,  695,
+         855, 1035, 1235, 1460, 1710, 1985, 2285, 2610, 2960, 3335,
+        3584
+    };
+    static const uint16_t spk_q15[21] = {
+           0,  400,  820, 1300, 1900, 2650, 3550, 4650, 5950, 7500,
+        9300,11350,13650,16200,19000,22050,25350,28900,30800,32000,
+       32768
+    };
+    unsigned pct = usb ? music_usb_vol_pct : music_spk_vol_pct;
+    if (pct > 100u) pct = 100u;
+    unsigned idx = pct / 5u;
+    unsigned rem = pct % 5u;
+    const uint16_t *tbl = usb ? usb_q15 : spk_q15;
+    if (idx >= 20u) return (int32_t)tbl[20];
+    return (int32_t)(tbl[idx] + ((tbl[idx + 1u] - tbl[idx]) * rem) / 5u);
+}
+
+void music_audio_set_volume_pct(unsigned usb_pct, unsigned spk_pct)
+{
+    music_usb_vol_pct = usb_pct <= 100u ? usb_pct : 100u;
+    music_spk_vol_pct = spk_pct <= 100u ? spk_pct : 100u;
+}
+
+static void music_codec_timer(void)
+{
+    MMIO32(TIMER + 0x04) = 1u << 1;
+    unsigned space = (MMIO32(CODEC + DAC_FIFO_STATUS) >> 8) & 0x7fffu;
+    uint32_t end = music_write;
+    uint32_t read = music_read;
+    int32_t gain = music_gain_q15(false);
+    __asm__ volatile ("" ::: "memory");
+    for (unsigned i = 0; i < space; ++i) {
+        if (music_paused || read == end) {
+            MMIO32(CODEC + DAC_DATA) = 0;
+        } else {
+            uint32_t idx = (read++ & (MUSIC_QUEUE - 1u)) * 2u;
+            int32_t mono = ((int32_t)music_queue[idx] + (int32_t)music_queue[idx + 1u]) >> 1;
+            int16_t scaled = (int16_t)((mono * gain) >> 15);
+            MMIO32(CODEC + DAC_DATA) = (uint16_t)scaled;
+        }
+    }
+    music_read = read;
+}
+
+static void music_codec_stop_hw(void)
+{
+    f1c100s_intc_disable_irq(F1C100S_IRQ_TIMER1);
+    MMIO32(TIMER + 0x20) = 0;
+    MMIO32(TIMER) &= ~(1u << 1);
+    MMIO32(TIMER + 0x04) = 1u << 1;
+
+    gpio_write(SPEAKER_AMP, false);
+    gpio_function(SPEAKER_AMP, PIN_OUTPUT);
+    MMIO32(CODEC + DAC_CONTROL) = 0;
+    MMIO32(CODEC + DAC_MIXER) = 0;
+    MMIO32(AUDIO_RESET) &= ~1u;
+    MMIO32(AUDIO_GATE) = 0;
+    MMIO32(AUDIO_BUS) &= ~1u;
+    MMIO32(AUDIO_PLL) = 0;
+}
+
+static bool music_codec_start_hw(unsigned sample_rate)
+{
+    if (!codec_start_rate(sample_rate)) {
+        return false;
+    }
+    MMIO32(CODEC + DAC_CONTROL) = 1u << 31;
+    MMIO32(TIMER + 0x20) = 0;
+    MMIO32(TIMER + 0x24) = 24000; // 1.0 ms at 24 MHz (~48 samples per tick)
+    MMIO32(TIMER + 0x04) = 1u << 1;
+    f1c100s_intc_set_isr(F1C100S_IRQ_TIMER1, music_codec_timer);
+    f1c100s_intc_enable_irq(F1C100S_IRQ_TIMER1);
+    MMIO32(TIMER) |= 1u << 1;
+    MMIO32(TIMER + 0x20) = (1u << 2) | (1u << 1) | 1u;
+    return true;
+}
+
+bool music_audio_start(unsigned sample_rate, bool use_usb)
+{
+    speaker_stop();
+    music_audio_stop();
+    music_read = music_write = 0;
+    music_paused = false;
+    music_use_usb = use_usb;
+    memset(viz_energy, 0, sizeof(viz_energy));
+    memset(viz_bars, 0, sizeof(viz_bars));
+
+    if (use_usb) {
+        gpio_write(SPEAKER_AMP, false);
+        gpio_function(SPEAKER_AMP, PIN_OUTPUT);
+        usb_audio_set_streaming(true);
+    } else {
+        usb_audio_set_streaming(false);
+        if (!music_codec_start_hw(sample_rate)) {
+            return false;
+        }
+    }
+    music_active = true;
+    status = use_usb ? "music-usb" : "music-spk";
+    return true;
+}
+
+void music_audio_stop(void)
+{
+    if (!music_active) {
+        return;
+    }
+    usb_audio_set_streaming(false);
+    music_codec_stop_hw();
+    music_active = false;
+    music_use_usb = false;
+    music_paused = false;
+    music_read = music_write = 0;
+    status = "stopped";
+}
+
+bool music_audio_set_route(unsigned sample_rate, bool use_usb)
+{
+    if (!music_active) {
+        return music_audio_start(sample_rate, use_usb);
+    }
+    if (use_usb == music_use_usb) {
+        return true;
+    }
+    if (use_usb) {
+        music_codec_stop_hw();
+        music_use_usb = true;
+        usb_audio_set_streaming(!music_paused);
+        status = "music-usb";
+        return true;
+    } else {
+        usb_audio_set_streaming(false);
+        music_use_usb = false;
+        if (!music_codec_start_hw(sample_rate)) {
+            return false;
+        }
+        status = "music-spk";
+        return true;
+    }
+}
+
+void music_audio_set_paused(bool paused)
+{
+    music_paused = paused;
+    if (music_active && music_use_usb) {
+        usb_audio_set_streaming(!paused);
+    }
+}
+
+void music_audio_clear(void)
+{
+    music_read = music_write;
+    memset(viz_energy, 0, sizeof(viz_energy));
+}
+
+unsigned music_audio_free_frames(void)
+{
+    return (MUSIC_QUEUE - 1u) - (music_write - music_read);
+}
+
+unsigned music_audio_queued_frames(void)
+{
+    return music_write - music_read;
+}
+
+void music_audio_submit_stereo(const int16_t *stereo, unsigned frames)
+{
+    uint32_t write = music_write;
+    unsigned avail = (MUSIC_QUEUE - 1u) - (write - music_read);
+    if (frames > avail) {
+        frames = avail;
+    }
+    // Feed lightweight 18-band pseudo-spectrum energy using 3-band envelope + spatial spread.
+    int32_t prev = 0, lp = 0;
+    uint32_t e_low = 0, e_mid = 0, e_high = 0;
+    for (unsigned i = 0; i < frames; ++i) {
+        int16_t l = stereo[i * 2u];
+        int16_t r = stereo[i * 2u + 1u];
+        uint32_t idx = (write++ & (MUSIC_QUEUE - 1u)) * 2u;
+        music_queue[idx] = l;
+        music_queue[idx + 1u] = r;
+
+        if ((i & 3u) == 0) {
+            int32_t m = ((int32_t)l + (int32_t)r) >> 1;
+            lp += (m - lp) >> 3;
+            int32_t hp = m - prev;
+            int32_t bp = m - lp;
+            prev = m;
+            e_low += (uint32_t)(lp < 0 ? -lp : lp);
+            e_mid += (uint32_t)(bp < 0 ? -bp : bp);
+            e_high += (uint32_t)(hp < 0 ? -hp : hp);
+        }
+    }
+    __asm__ volatile ("" ::: "memory");
+    music_write = write;
+
+    if (frames >= 16u) {
+        unsigned n = frames >> 2;
+        uint32_t low = e_low / n;
+        uint32_t mid = e_mid / n;
+        uint32_t high = e_high / n;
+        static uint32_t phase;
+        phase += 5u;
+        for (unsigned b = 0; b < 18u; ++b) {
+            uint32_t base;
+            if (b < 6u) {
+                base = (low * (6u - b) + mid * b) / 6u;
+            } else if (b < 12u) {
+                base = (mid * (12u - b) + high * (b - 6u)) / 6u;
+            } else {
+                base = (high * (18u - b)) / 6u + (mid >> 3);
+            }
+            // Subtle per-band ripple so adjacent bars look lively.
+            uint32_t ripple = 72u + (((phase + b * 23u) & 31u));
+            uint32_t target = (base * ripple) >> 7;
+            if (target > viz_energy[b]) {
+                viz_energy[b] = target;
+            } else {
+                viz_energy[b] = (viz_energy[b] * 7u + target) >> 3;
+            }
+        }
+    }
+}
+
+unsigned music_audio_usb_pull(int16_t *stereo_out, unsigned max_frames)
+{
+    if (!music_active || music_paused) {
+        return 0;
+    }
+    uint32_t end = music_write;
+    uint32_t read = music_read;
+    int32_t gain = music_gain_q15(true);
+    __asm__ volatile ("" ::: "memory");
+    unsigned n = 0;
+    while (n < max_frames && read != end) {
+        uint32_t idx = (read++ & (MUSIC_QUEUE - 1u)) * 2u;
+        int32_t l = ((int32_t)music_queue[idx] * gain + 16384) >> 15;
+        int32_t r = ((int32_t)music_queue[idx + 1u] * gain + 16384) >> 15;
+        stereo_out[n * 2u] = (int16_t)l;
+        stereo_out[n * 2u + 1u] = (int16_t)r;
+        ++n;
+    }
+    music_read = read;
+    return n;
+}
+
+void music_audio_get_levels(uint8_t out_bars[18])
+{
+    for (unsigned b = 0; b < 18u; ++b) {
+        if (!music_active || music_paused) {
+            viz_bars[b] = viz_bars[b] > 2u ? (uint8_t)(viz_bars[b] - 2u) : 2u;
+        } else {
+            // Map energy (0..~12000) to 2..23 px bar height.
+            uint32_t h = 2u + (viz_energy[b] / 460u);
+            if (h > 23u) h = 23u;
+            if (h >= viz_bars[b]) {
+                viz_bars[b] = (uint8_t)h;
+            } else if (viz_bars[b] > 2u) {
+                viz_bars[b] = (uint8_t)(viz_bars[b] - 1u);
+            }
+            viz_energy[b] = (viz_energy[b] * 7u) >> 3;
+        }
+        out_bars[b] = viz_bars[b];
+    }
 }

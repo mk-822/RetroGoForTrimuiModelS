@@ -19,7 +19,7 @@ INC += $(TOP)/lib/emu2149
 INC += $(TOP)/$(RETRO_LIBS)/cJSON $(TOP)/$(RETRO_LIBS)/lodepng
 CFLAGS += -ffile-prefix-map=$(TOP)=tinyusb
 SRC_C += main.c usb_descriptors.c model_s_lcd.c model_s_buttons.c display_test.c
-SRC_C += model_s_audio.c model_s_sd.c storage_test.c
+SRC_C += model_s_audio.c model_s_usb_audio.c music_decoder.c music_player.c model_s_sd.c storage_test.c
 SRC_C += lib/fatfs/source/ff.c lib/fatfs/source/ffunicode.c
 SRC_C += model_s_nes.c map069.c
 SRC_C += model_s_gb.c model_s_snes.c model_s_gba.c model_s_md.c model_s_games.c rom_files.c rom_menu.c
@@ -60,9 +60,13 @@ $(BUILD)/obj/%.o: %.cc
 
 $(OBJ): Makefile
 $(BUILD)/obj/jfdot12x10_asm.o: jfdot12x10.bin
-$(BUILD)/obj/model_s_sd.o $(BUILD)/obj/storage_test.o $(BUILD)/obj/rom_files.o $(BUILD)/obj/rom_menu.o $(BUILD)/obj/resume.o \
+$(BUILD)/obj/main.o $(BUILD)/obj/model_s_sd.o $(BUILD)/obj/storage_test.o $(BUILD)/obj/rom_files.o $(BUILD)/obj/rom_menu.o $(BUILD)/obj/resume.o \
 $(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/linux_boot.o $(BUILD)/obj/usb_file.o $(BUILD)/obj/sd_expand.o \
+$(BUILD)/obj/music_decoder.o $(BUILD)/obj/music_player.o \
 $(BUILD)/obj/lib/fatfs/source/ff.o $(BUILD)/obj/lib/fatfs/source/ffunicode.o: CFLAGS += -include ffconf.h
+$(BUILD)/obj/music_decoder.o: CFLAGS += -I$(TOP)/$(GPGX)/core/sound/minimp3 -I$(TOP)/lib/dr_libs -O3 -Wno-error -Wno-float-equal -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-cast-align -Wno-shadow -Wno-strict-prototypes -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef -Wno-type-limits
+$(BUILD)/obj/music_player.o: CFLAGS += -O2
+$(BUILD)/obj/model_s_usb_audio.o: CFLAGS += -O2
 $(addprefix $(BUILD)/obj/,$(NES_CORE:.c=.o)): CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format
 # Nofrendo selects its bytewise reads with this define. Only the CPU uses it here.
 $(BUILD)/obj/$(NOFRENDO)/nes/cpu.o: CFLAGS += -DIS_BIG_ENDIAN

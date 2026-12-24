@@ -64,6 +64,7 @@ static void create_default_dirs(void)
         "0:/Roms/sms",
         "0:/Roms/pce",
         "0:/Roms/md",
+        "0:/Roms/music",
         "0:/bios",
     };
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
