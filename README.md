@@ -3,19 +3,22 @@
 TRIMUI MODEL S（Allwinner F1C200S / ARM926EJ-S / 64 MB DDR1 / 320×240 RGB LCD）向けのベアメタル Retro-Go 移植版です。
 microSD から直接起動し、保存状態に応じてゲームを再開するかランチャーを表示します。
 
-## 主な特徴
+> **English:** Bare-metal port of Retro-Go for the **TRIMUI MODEL S** (Allwinner F1C200S / ARM926EJ-S / 64 MB DDR1 / 320×240 RGB LCD). Boots directly from microSD in under a second without Linux, auto-resuming your last game or opening the launcher. Internal SPI flash (stock firmware) is never modified.  
+> Jump to: [Installation](#installation) · [ROM Folders](#directory-layout) · [Controls](#controls) · [License](#license)
 
-- **対応プラットフォーム・コア**
-  | 拡張子 | プラットフォーム | コア | 備考 |
+## 主な特徴 / Key Features
+
+- **対応プラットフォーム・コア / Supported Systems & Cores**
+  | 拡張子 / Ext | プラットフォーム / System | コア / Core | 備考 / Notes |
   | --- | --- | --- | --- |
   | `.nes` | NES / Famicom | Retro-Go Nofrendo | Mapper 69 + `emu2149` (Sunsoft 5B) 対応 |
-  | `.gb`、`.gbc` | Game Boy / Color | Retro-Go Gnuboy | `.srm` バッテリーセーブ対応 |
-  | `.sfc`、`.smc` | Super NES / SFC | `libretro/snes9x2005` | Blargg APU（ゲーム別 `Fast 16k` / `Accurate 16k` / `Accurate 32k` 切替対応）・SA-1 / SPC7110 / SuperFX / S-DD1 / DSP1-4 / C4 / S-RTC・HiROMデインターリーブ対応 |
+  | `.gb`, `.gbc` | Game Boy / Color | Retro-Go Gnuboy | `.srm` バッテリーセーブ対応 (SRAM save) |
+  | `.sfc`, `.smc` | Super NES / SFC | `libretro/snes9x2005` | Blargg APU（ゲーム別 `Fast 16k` / `Accurate 16k` / `Accurate 32k` 切替対応）・SA-1 / SPC7110 / SuperFX / S-DD1 / DSP1-4 / C4 / S-RTC・HiROMデインターリーブ対応 |
   | `.gba` | Game Boy Advance | `libretro/gpsp` | ARMv5TE (ARM926EJ-S) dynarec 有効、最大 32 MB ROM 全量 RAM 展開、内蔵オープンソース BIOS（外部 `gba_bios.bin` 自動優先） |
-  | `.gg`、`.sms` | Game Gear / Master System | `libretro/Genesis-Plus-GX` | 160×144 / 256×192 ネイティブ RGB565、YM2413 FM 音源、`.srm` バッテリーセーブ対応 |
-  | `.md`、`.gen`、`.smd` | Mega Drive / Genesis | `libretro/Genesis-Plus-GX` | 6 ボタンパッド、YM2612 + PSG（モノラル Blip Buffer）、`.srm` バッテリーセーブ対応 |
-  | `.pce` | PC Engine / TurboGrafx-16 | Retro-Go PCE-GO | HuCard、MENU 保存・復帰。CD-ROM² は対象外 |
-  | `.mp3`、`.flac`、`.spc` | 音楽プレイヤー | 内蔵プレイヤー（`minimp3` / `dr_flac` / Blargg SPC700） | USB-C DAC（UAC 1.0 / 2.0）自動切替、48 kHz ステレオ出力、リアルタイムレベルメータ、画面消灯（`MENU` で復帰） |
+  | `.gg`, `.sms` | Game Gear / Master System | `libretro/Genesis-Plus-GX` | 160×144 / 256×192 ネイティブ RGB565、YM2413 FM 音源、`.srm` バッテリーセーブ対応 |
+  | `.md`, `.gen`, `.smd` | Mega Drive / Genesis | `libretro/Genesis-Plus-GX` | 6 ボタンパッド、YM2612 + PSG（モノラル Blip Buffer）、`.srm` バッテリーセーブ対応 |
+  | `.pce` | PC Engine / TurboGrafx-16 | Retro-Go PCE-GO | HuCard、MENU 保存・復帰。CD-ROM² は対象外 (HuCard only) |
+  | `.mp3`, `.flac`, `.spc` | 音楽プレイヤー / Music Player | Built-in (`minimp3` / `dr_flac` / Blargg SPC700) | USB-C DAC（UAC 1.0 / 2.0）自動切替、48 kHz ステレオ出力、リアルタイムレベルメータ、画面消灯（`MENU` で復帰） / Auto USB-C DAC switching, 48 kHz stereo, visualizer, screen-off mode |
 
 - **高速化・64 MB RAM 活用**
   - CPU 720 MHz 駆動、64 MB MMU マッピング + 48 MB ヒープ。
@@ -79,32 +82,45 @@ microSD から直接起動し、保存状態に応じてゲームを再開する
    ```
    本体の **L + R + MENU**、または `./run-probe.ps1 -ConnectOnly -ReturnToFel` でいつでも FEL モードへ復帰できます。
 
-## microSD からの直接起動（初回セットアップ）
+<a id="installation"></a>
 
-### 方法 A: リリースイメージを書き込む（推奨・最も簡単）
+## microSD からの直接起動（初回セットアップ） / Installation (microSD)
 
+### 方法 A: リリースイメージを書き込む（推奨・最も簡単） / Method A: Flash the Release Image (Recommended)
+
+**日本語:**
 1. [Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases) から `retro-go-model-s.img.zip` をダウンロードします（または `wsl -- sh ./build-sd-boot.sh` で `build/sd-boot/retro-go-model-s.img.zip` を生成）。
-2. **Rufus** / **balenaEtcher** / **Raspberry Pi Imager** / `dd` などで microSD カードへ書き込みます（Rufus は `.img.zip` をそのまま指定可能）。
+2. **Rufus** / **balenaEtcher** / **Raspberry Pi Imager** / `dd` などで microSD カードへ書き込みます（Rufus は `.img.zip` をそのまま指定可能）。**書き込み先のカードの内容は消去されます。**
 3. microSD を TRIMUI MODEL S に挿して電源を入れます。初回起動時に自動で microSD 全容量へ FAT32 パーティション拡張・フォーマット・`RETROGO.BIN` 復元・`/Roms` フォルダ作成が行われ、数秒でランチャーが起動します。
 4. 起動完了後、電源を切って PC で `/Roms/<機種>/` に ROM を配置する（またはランチャー画面のまま USB 転送する）だけで遊べます。
 
 ※ 本体の内蔵 SPI フラッシュ上の純正ファームウェアは一切変更しません。
 
-### 方法 B: 既存の microSD をフォーマットせず導入する（Windows PowerShell）
+**English:**
+1. Download `retro-go-model-s.img.zip` from [Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases) (or build it yourself with `wsl -- sh ./build-sd-boot.sh`).
+2. Flash the image to a spare microSD card using **Rufus**, **balenaEtcher**, **Raspberry Pi Imager**, or `dd` (Rufus accepts `.img.zip` directly). **All existing data on the target card will be erased.**
+3. Insert the microSD card into your TRIMUI MODEL S and power it on. On first boot, it automatically expands and formats the FAT32 partition to fill the card, restores `RETROGO.BIN`, creates the `/Roms/` directories, and boots into the launcher in a few seconds.
+4. Power off, copy your ROMs/music files into `/Roms/<system>/` on a PC (or transfer them over USB from the launcher), and you're ready to play.
+
+*Note: This never touches or modifies the stock firmware in the internal SPI flash.*
+
+### 方法 B: 既存の microSD をフォーマットせず導入する（Windows PowerShell） / Method B: Install on an Existing Card without Formatting (Windows)
 
 1. `wsl -- sh ./build-sd-boot.sh` を実行して `build/sd-boot/model-s-spl.bin` と `build/sd-boot/RETROGO.BIN` を生成します。
 2. microSD を PC に接続し、管理者 PowerShell で以下を実行します（ドライブ文字とディスクサイズは `Get-Disk` / `Get-Partition` で確認）：
    ```powershell
    ./install-sd-boot.ps1 -DriveLetter E -CardSize <カードのバイト数>
    ```
-   書き込み前に既存のブート領域を `build/sd-boot/boot-area-before-*.bin` へ退避し、8 KiB 位置へ SPL、FAT ルートへ `RETROGO.BIN` を配置します。
+   書き込み前に既存のブート領域を `build/sd-boot/boot-area-before-*.bin` へ退避し、8 KiB 位置へ SPL、FAT ルートへ `RETROGO.BIN` を配置します。  
+   *(English: Run `wsl -- sh ./build-sd-boot.sh`, then run the PowerShell command above as Administrator with your card's drive letter and byte size from `Get-Disk`. It backs up the existing boot sector, writes the SPL at 8 KiB, and copies `RETROGO.BIN` to the FAT root.)*
 
-### 2回目以降の更新
+### 2回目以降の更新 / Updating
 
-SPL（`model-s-spl.bin`）は最大 8 MiB のペイロードに対応しているため、**通常のアップデートは microSD ルートの `RETROGO.BIN` を上書きするだけ**で完了します（セーブデータや ROM・設定ファイルはそのまま維持されます）。
+SPL（`model-s-spl.bin`）は最大 8 MiB のペイロードに対応しているため、**通常のアップデートは microSD ルートの `RETROGO.BIN` を上書きするだけ**で完了します（セーブデータや ROM・設定ファイルはそのまま維持されます）。  
+*(English: To update an existing card, simply replace `/RETROGO.BIN` on the root of your microSD card. Your ROMs, saves, and settings are preserved.)*
 
-- **方法 1（PC でコピー）**: [Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases) から最新の `RETROGO.BIN` をダウンロードし、microSD カード直下の `RETROGO.BIN` を上書きします。
-- **方法 2（USB 転送）**: ランチャー画面で PC と USB 接続し、PowerShell から `RETROGO.BIN` や ROM ファイルを microSD へ直接転送できます（CRC-32 検証付き）：
+- **方法 1（PC でコピー / Copy on PC）**: [Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases) から最新の `RETROGO.BIN` をダウンロードし、microSD カード直下の `RETROGO.BIN` を上書きします（Download the latest `RETROGO.BIN` from Releases and overwrite `/RETROGO.BIN` on the microSD card）。
+- **方法 2（USB 転送 / USB Transfer）**: ランチャー画面で PC と USB 接続し、PowerShell から `RETROGO.BIN` や ROM ファイルを microSD へ直接転送できます（CRC-32 検証付き / Connect via USB while in the launcher to push files with CRC-32 verification）：
 
 ```powershell
 ./send-usb-file.ps1 -Path '.\build\sd-boot\RETROGO.BIN' -Destination '/RETROGO.BIN'
@@ -135,21 +151,23 @@ USB シリアルで SNES は `snesperf`、MD・GG・SMS は `mdperf` を送信�
 
 `snesperf` の `signal` はモノラル変換後、音量調整前の PCM で振幅の絶対値が 10 を超えたサンプルの累計です。曲の切り替え前後で差分を取ると、バッファが空にならずに無音データが続く場合も検出できます。スピーカーから実際に音が出ているかは聴いて確認してください。
 
-## ディレクトリ構成（microSD）
+<a id="directory-layout"></a>
 
-- `/RETROGO.BIN` — アプリ本体
-- `/Roms/nes/` (または `fc`) — NES ROM (`.nes`)
+## ディレクトリ構成（microSD） / SD Card Directory Layout
+
+- `/RETROGO.BIN` — アプリ本体 (Main firmware binary)
+- `/Roms/nes/` (または / or `fc`) — NES / Famicom ROM (`.nes`)
 - `/Roms/gb/`, `/Roms/gbc/` — GB / GBC ROM (`.gb`, `.gbc`)
-- `/Roms/snes/` (または `sfc`) — SNES ROM (`.sfc`, `.smc`)
+- `/Roms/snes/` (または / or `sfc`) — SNES / SFC ROM (`.sfc`, `.smc`)
 - `/Roms/gba/` — GBA ROM (`.gba`)
 - `/Roms/gg/`, `/Roms/sms/` — Game Gear / Master System ROM (`.gg`, `.sms`)
 - `/Roms/md/` — Mega Drive / Genesis ROM (`.md`, `.gen`, `.smd`)
-- `/Roms/pce/` — PC Engine HuCard (`.pce`)
-- `/Roms/music/` — 音楽プレイヤー用ファイル（`.mp3`, `.flac`, `.spc`）。任意のフォルダからでも開けます。
-- `/Roms/psx/` — PCSX ReARMed 用ディスクイメージ。実験機能で別途 Linux 起動ファイルが必要です。
-- `/Roms/easyrpg/<ゲーム名>/` — RPG_RT.ldb を含むプロジェクト。共通 RTP は `/Roms/easyrpg/rtp/` に置きます。
-- `/bios/gba_bios.bin` (任意) — 実機 GBA BIOS（未配置時は内蔵のオープンソース BIOS を自動使用）
-- `/retro-go/themes/<テーマ名>/` (任意) — [Retro-Go 互換テーマ](https://github.com/ducalex/retro-go/blob/master/THEMING.md)
+- `/Roms/pce/` — PC Engine / TurboGrafx-16 HuCard (`.pce`)
+- `/Roms/music/` — 音楽プレイヤー用ファイル / Music files (`.mp3`, `.flac`, `.spc`; subfolders supported)
+- `/Roms/psx/` — PCSX ReARMed 用ディスクイメージ（実験機能・別途 Linux 起動ファイルが必要 / Experimental, requires separate Linux runtime）
+- `/Roms/easyrpg/<ゲーム名>/` — `RPG_RT.ldb` を含むプロジェクト（共通 RTP は `/Roms/easyrpg/rtp/` / Experimental, requires separate Linux runtime）
+- `/bios/gba_bios.bin` (任意 / optional) — 実機 GBA BIOS（未配置時は内蔵のオープンソース BIOS を自動使用 / Uses built-in open-source BIOS if absent）
+- `/retro-go/themes/<テーマ名>/` (任意 / optional) — [Retro-Go 互換テーマ / Retro-Go compatible themes](https://github.com/ducalex/retro-go/blob/master/THEMING.md)
 
 ## TOPMENU からの Linux 起動（実験中）
 
@@ -171,24 +189,36 @@ Linux の診断ログは Retro-Go の一覧に戻ってから USB シリアル�
 3. `build/rg-card/` **の中身**をカード直下にコピーします。空のディレクトリや隠しディレクトリも必要です。既存の PS メモリーカードやセーブは事前にバックアップしてください。
 4. ゲームと必要な RTP を上記のパスに配置して起動します。
 
-## 操作方法
+<a id="controls"></a>
 
-- **ランチャー**: 十字キー（選択）、A（決定）、B（親フォルダ）、SELECT（再読み込み）、X（ボタン・LCDテスト画面）、MENU（共通設定）
-- **ゲーム中**:
-  - `MENU` — ゲーム内メニューを開く（開くと同時に非同期セーブ開始）
+## 操作方法 / Controls
+
+- **起動 / Boot**:
+  - 通常電源 ON — 前回のゲームを自動再開（Power on normally to auto-resume the last game）
+  - `MENU` を押しながら電源 ON — ランチャーを開く（Hold `MENU` while powering on to open the launcher）
+- **ランチャー / Launcher**: 十字キー（選択 / Navigate）、`A`（決定 / Launch）、`B`（親フォルダ / Back）、`SELECT`（再読み込み / Refresh）、`X`（ボタン・LCD テスト画面 / Input & LCD test）、`MENU`（共通設定 / Global options）
+- **ゲーム中 / In-Game**:
+  - `MENU` — ゲーム内メニューを開く（開くと同時に非同期セーブ開始 / Open in-game menu & start async save state）
   - GBA の `X` / `Y` — Turbo A / Turbo B
-  - Mega Drive の 6 ボタン配置 — `Y=A`、`B=B`、`A=C`、`L=X`、`X=Y`、`R=Z`、`START=START`、`SELECT=MODE`
-- **音楽プレイヤー**:
-  - 同フォルダの `.mp3` / `.flac` / `.spc` を左半分に一覧表示、右半分に曲情報・出力先（`USB DAC` / `SPEAKER`）・レベルメータ・6 ボタンコンパネ（前へ / 停止・再生 / 次へ / 順再生・全曲・1 曲ループ / 画面消灯 / 終了）を表示します。
-  - USB-C DAC を挿抜すると出力先が自動で切り替わり、抜去時は一時停止します。音量（0〜100%、5% 刻み）は USB DAC と内蔵スピーカーで個別に保存され（`0:/RGMUSIC.BIN`）、ヘッダー音量フォーカス時の左右キーまたは `L` / `R` ボタンで調整できます。
-  - 画面消灯中は誤操作防止のため `MENU` ボタンのみで復帰します。再生中に電源を切った場合も、最後に開いた曲の位置を記憶します。
-- **共通**: `L + R + MENU` — FEL モードへ復帰
+  - Mega Drive / Genesis 6 ボタン配置 (6-button layout) — `Y=A`, `B=B`, `A=C`, `L=X`, `X=Y`, `R=Z`, `START=START`, `SELECT=MODE`
+- **音楽プレイヤー / Music Player**:
+  - 同フォルダの `.mp3` / `.flac` / `.spc` を左半分に一覧表示、右半分に曲情報・出力先（`USB DAC` / `SPEAKER`）・レベルメータ・6 ボタンコンパネ（前へ / 停止・再生 / 次へ / 順再生・全曲・1 曲ループ / 画面消灯 / 終了）を表示します。  
+    *(Left pane lists tracks in the current folder; right pane shows track info, `USB DAC`/`SPEAKER` status, real-time level meter, and a 6-button control panel: Prev, Play/Pause, Next, Repeat mode, Screen Off, Exit.)*
+  - USB-C DAC を挿抜すると出力先が自動で切り替わり、抜去時は一時停止します。音量（0〜100%、5% 刻み）は USB DAC と内蔵スピーカーで個別に保存され（`0:/RGMUSIC.BIN`）、ヘッダー音量フォーカス時の左右キーまたは `L` / `R` ボタンで調整できます。  
+    *(Plugging/unplugging a USB-C DAC switches output automatically and pauses on unplug. Volume 0–100% in 5% steps is saved separately for USB DAC and speaker via `L`/`R` or the header volume focus.)*
+  - 画面消灯中は誤操作防止のため `MENU` ボタンのみで復帰します。再生中に電源を切った場合も、最後に開いた曲の位置を記憶します。  
+    *(In screen-off mode, only `MENU` wakes the display. The last opened track is remembered even if you power off during playback.)*
+- **共通 / System**: `L + R + MENU` — FEL モードへ復帰（Reboot into FEL mode）
 
-## ライセンス・謝辞
+<a id="license"></a>
+
+## ライセンス・謝辞 / License & Credits
 
 本プロジェクトは **GNU General Public License v2.0 ([LICENSE](LICENSE))** の下で公開されています（静的リンクする `Retro-Go` / `Nofrendo` / `Gnuboy` / `gpSP` の GPL-2.0 に準拠）。
 
 なお、ビルド時に組み込まれる `libretro/snes9x2005` および `libretro/Genesis-Plus-GX` には **非商用ライセンス条項** が含まれます。配布バイナリ（リリースアセット）は個人・非商用利用の範囲でご利用ください。
+
+> **English:** Licensed under **GNU General Public License v2.0 ([LICENSE](LICENSE))**. Because prebuilt binaries statically link `libretro/snes9x2005` and `libretro/Genesis-Plus-GX` (which include non-commercial license clauses), release binaries are strictly for **personal, non-commercial use**.
 
 本プロジェクトは以下のオープンソースプロジェクトの成果物を利用しています：
 - [Retro-Go](https://github.com/ducalex/retro-go) (Nofrendo / Gnuboy / PCE-GO / UI テーマ仕様 — GPL-2.0)
