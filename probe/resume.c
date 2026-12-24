@@ -66,6 +66,51 @@ bool resume_to_menu(void)
     return ok;
 }
 
+// The ordinary Quit marker is empty. A Linux handoff stores the browser
+// position in that same marker, so the next native save clears both.
+struct LinuxSelection {
+    unsigned tag, system, row;
+    char path[ROM_PATH_SIZE];
+};
+
+bool resume_mark_linux(const char *path, unsigned system, unsigned row)
+{
+    // linux_boot has already mounted the card and checked the kernel.
+    struct LinuxSelection s = {0x31554e4d, system, row, {0}};
+    if (strlen(path) >= sizeof(s.path)) return false;
+    strcpy(s.path, path);
+    FIL marker;
+    UINT n;
+    if (f_open(&marker, menu_marker, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
+    boot_to_menu = true;
+    FRESULT rc = f_write(&marker, &s, sizeof(s), &n);
+    return f_close(&marker) == FR_OK && rc == FR_OK && n == sizeof(s);
+}
+
+bool resume_linux_selection(char *path, unsigned *system, unsigned *row)
+{
+    if (!boot_to_menu) return false;
+    struct LinuxSelection s;
+    FIL marker;
+    UINT n;
+    bool ok = f_mount(&volume, "0:", 1) == FR_OK && f_open(&marker, menu_marker, FA_READ) == FR_OK;
+    if (ok) {
+        ok = f_read(&marker, &s, sizeof(s), &n) == FR_OK && n == sizeof(s);
+        f_close(&marker);
+    }
+    if (ok) {
+        s.path[sizeof(s.path)-1] = 0;
+        ok = s.tag == 0x31554e4d && !strncmp(s.path, "0:/Roms/", 8) &&
+             !strstr(s.path, "/../") && f_stat(s.path, NULL) == FR_OK;
+    }
+    f_mount(NULL,"0:",0);
+    if (!ok) return false;
+    strcpy(path, s.path);
+    *system = s.system;
+    *row = s.row;
+    return true;
+}
+
 static bool valid_path(const char *path)
 {
     return strncmp(path, "0:/Roms/", 8) == 0 && !strstr(path, "/../") && rom_system(path) != ROM_NONE;

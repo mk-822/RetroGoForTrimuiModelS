@@ -62,6 +62,7 @@ static void create_default_dirs(void)
         "0:/Roms/gba",
         "0:/Roms/gg",
         "0:/Roms/sms",
+        "0:/Roms/pce",
         "0:/Roms/md",
         "0:/bios",
     };

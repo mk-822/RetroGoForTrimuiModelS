@@ -13,6 +13,7 @@ static const char settings_path[] = "0:/RGUIPREF.BIN";
 static const uint32_t magic_v1 = 0x31554752; // RGU1
 static const uint32_t magic_v2 = 0x32554752; // RGU2
 static const uint32_t magic_v3 = 0x33554752; // RGU3
+static const uint32_t magic_v5 = 0x35554752; // RGU5
 static const uint32_t magic_v4 = 0x34554752; // RGU4
 
 struct UiSettingsV1 {
@@ -47,6 +48,15 @@ struct SettingsFileV3 {
     uint32_t crc;
 };
 struct SettingsFileV4 {
+    uint32_t magic;
+    struct {
+        char theme[THEME_NAME_LENGTH];
+        uint8_t scaling, filter, brightness, volume, variant;
+        uint8_t system_scaling[7], system_filter[7];
+    } prefs;
+    uint32_t crc;
+};
+struct SettingsFileV5 {
     uint32_t magic;
     struct UiSettings prefs;
     uint32_t crc;
@@ -117,21 +127,39 @@ void ui_settings_load(void)
             struct SettingsFileV2 v2;
             struct SettingsFileV3 v3;
             struct SettingsFileV4 v4;
+            struct SettingsFileV5 v5;
         } record;
         UINT count = 0;
         if (f_read(&file, &record, sizeof(record), &count) == FR_OK) {
-            if (count == sizeof(record.v4) && record.v4.magic == magic_v4 &&
+            if (count == sizeof(record.v5) && record.v5.magic == magic_v5 &&
+                record.v5.crc == rg_crc32(0, (const uint8_t *)&record.v5, offsetof(struct SettingsFileV5, crc)) &&
+                valid_common(record.v5.prefs.theme, record.v5.prefs.scaling, record.v5.prefs.filter,
+                             record.v5.prefs.brightness, record.v5.prefs.volume, record.v5.prefs.variant)) {
+                bool sys_ok = true;
+                for (unsigned i = 0; i < UI_SYSTEM_COUNT; ++i) {
+                    if (record.v5.prefs.system_scaling[i] >= SCALE_COUNT || record.v5.prefs.system_filter[i] >= FILTER_COUNT) {
+                        sys_ok = false;
+                    }
+                }
+                if (sys_ok) {
+                    ui_settings = record.v5.prefs;
+                }
+            } else if (count == sizeof(record.v4) && record.v4.magic == magic_v4 &&
                 record.v4.crc == rg_crc32(0, (const uint8_t *)&record.v4, offsetof(struct SettingsFileV4, crc)) &&
                 valid_common(record.v4.prefs.theme, record.v4.prefs.scaling, record.v4.prefs.filter,
                              record.v4.prefs.brightness, record.v4.prefs.volume, record.v4.prefs.variant)) {
                 bool sys_ok = true;
-                for (unsigned i = 0; i < UI_SYSTEM_COUNT; ++i) {
+                for (unsigned i = 0; i < 7; ++i) {
                     if (record.v4.prefs.system_scaling[i] >= SCALE_COUNT || record.v4.prefs.system_filter[i] >= FILTER_COUNT) {
                         sys_ok = false;
                     }
                 }
                 if (sys_ok) {
-                    ui_settings = record.v4.prefs;
+                    memcpy(&ui_settings, &record.v4.prefs, offsetof(struct UiSettings, system_scaling));
+                    memcpy(ui_settings.system_scaling, record.v4.prefs.system_scaling, 7);
+                    memcpy(ui_settings.system_filter, record.v4.prefs.system_filter, 7);
+                    ui_settings.system_scaling[ROM_PCE] = ui_settings.scaling;
+                    ui_settings.system_filter[ROM_PCE] = ui_settings.filter;
                 }
             } else if (count == sizeof(record.v3) && record.v3.magic == magic_v3 &&
                 record.v3.crc == rg_crc32(0, (const uint8_t *)&record.v3, offsetof(struct SettingsFileV3, crc)) &&
@@ -211,10 +239,10 @@ bool ui_settings_save(void)
     FIL file;
     bool ok = false;
     if (f_mount(&volume, "0:", 1) == FR_OK && f_open(&file, settings_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
-        struct SettingsFileV4 record = {0};
-        record.magic = magic_v4;
+        struct SettingsFileV5 record = {0};
+        record.magic = magic_v5;
         record.prefs = ui_settings;
-        record.crc = rg_crc32(0, (const uint8_t *)&record, offsetof(struct SettingsFileV4, crc));
+        record.crc = rg_crc32(0, (const uint8_t *)&record, offsetof(struct SettingsFileV5, crc));
         UINT count;
         ok = f_write(&file, &record, sizeof(record), &count) == FR_OK && count == sizeof(record);
         if (f_close(&file) != FR_OK) {

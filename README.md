@@ -14,6 +14,7 @@ microSD から直接起動し、保存状態に応じてゲームを再開する
   | `.gba` | Game Boy Advance | `libretro/gpsp` | ARMv5TE (ARM926EJ-S) dynarec 有効、最大 32 MB ROM 全量 RAM 展開、内蔵オープンソース BIOS（外部 `gba_bios.bin` 自動優先） |
   | `.gg`、`.sms` | Game Gear / Master System | `libretro/Genesis-Plus-GX` | 160×144 / 256×192 ネイティブ RGB565、YM2413 FM 音源、`.srm` バッテリーセーブ対応 |
   | `.md`、`.gen`、`.smd` | Mega Drive / Genesis | `libretro/Genesis-Plus-GX` | 6 ボタンパッド、YM2612 + PSG（モノラル Blip Buffer）、`.srm` バッテリーセーブ対応 |
+  | `.pce` | PC Engine / TurboGrafx-16 | Retro-Go PCE-GO | HuCard、MENU 保存・復帰。CD-ROM² は対象外 |
 
 - **高速化・64 MB RAM 活用**
   - CPU 720 MHz 駆動、64 MB MMU マッピング + 48 MB ヒープ。
@@ -29,6 +30,7 @@ microSD から直接起動し、保存状態に応じてゲームを再開する
   - NES / GB・GBC / SNES / GBA のすべてで `.srm` バッテリーセーブの読み書きに対応します。
 
 - **UI・フォント・機種別設定**
+  - TOPMENU、ROM 一覧、ゲーム内 MENU の電池アイコンは、MODEL S の LRADC 値を平均した5段階の目安です。USB 給電中は変動します。灰色の線は未取得、赤は残量低下を示します。
   - 等倍表示のゲーム内メニューと、`JF-Dot-k12x10` ベースの日本語・英字ビットマップフォントを採用。
   - スケーリング設定（`Auto` / `Native` / `Fit` / `Full` / `Integer` / `Aspect`）およびフィルタ（`Nearest` / `Horizontal` / `Bilinear` 縦横補間）をプラットフォームごとに個別保存します（`0:/RGUIPREF.BIN`）。
   - ランチャーに戻ったときや起動時に、最後に選択・プレイしていたフォルダとゲームにカーソルを自動復元します。
@@ -141,8 +143,31 @@ USB シリアルで SNES は `snesperf`、MD・GG・SMS は `mdperf` を送信�
 - `/Roms/gba/` — GBA ROM (`.gba`)
 - `/Roms/gg/`, `/Roms/sms/` — Game Gear / Master System ROM (`.gg`, `.sms`)
 - `/Roms/md/` — Mega Drive / Genesis ROM (`.md`, `.gen`, `.smd`)
+- `/Roms/pce/` — PC Engine HuCard (`.pce`)
+- `/Roms/psx/` — PCSX ReARMed 用ディスクイメージ。実験機能で別途 Linux 起動ファイルが必要です。
+- `/Roms/easyrpg/<ゲーム名>/` — RPG_RT.ldb を含むプロジェクト。共通 RTP は `/Roms/easyrpg/rtp/` に置きます。
 - `/bios/gba_bios.bin` (任意) — 実機 GBA BIOS（未配置時は内蔵のオープンソース BIOS を自動使用）
 - `/retro-go/themes/<テーマ名>/` (任意) — [Retro-Go 互換テーマ](https://github.com/ducalex/retro-go/blob/master/THEMING.md)
+
+## TOPMENU からの Linux 起動（実験中）
+
+通常の microSD 起動で、ランチャーから PSX のディスクまたは EasyRPG のゲームフォルダを A で選択します。同名の CUE と IMG があれば CUE を選びます。Retro-Go は選択したパスを `/RGApps/launch.txt` に記録し、SD 上の Linux カーネルへ制御を渡します。Linux アプリには Retro-Go の高速保存やゲーム内 MENU は適用されません。Linux に移る直前に機種、選択パス、画面内の行を `/RGNOAUTO.FLG` に保存します。再起動時はそのゲームを選択した一覧に戻ります。従来のゲームのセーブデータは保持され、次に通常のコアで保存が成功すると、この印が解除されます。
+
+Linux の診断ログは Retro-Go の一覧に戻ってから USB シリアルで取得できます。各ファイルの末尾最大 64 KiB を読みます。
+
+```powershell
+./run-probe.ps1 -ConnectOnly -LinuxLog launch.txt,handoff.log,easy.log,psx.log
+./run-probe.ps1 -ConnectOnly -LinuxLog kernel.log
+```
+
+`handoff.log` は直近のカーネル起動と init 到達、`easy.log` と `psx.log` は各アプリの直近の実行記録です。EasyRPG Player 0.8.1.1 の「ムービーの再生」命令は未実装です。
+
+`RETROGO.BIN` には Linux 本体や実行環境は含まれません。`linux-apps/build.sh` は開発機の WSL、Docker、ARM 用 QEMU、dtc、debugfs を使うローカル生成手順です。入力は本体から取り出した非圧縮カーネル `build/stock-kernel.raw`、V0.108 の本体イメージと抽出済み `rootfs.ext`（`build/stock-factory/`）、[MODEL S 版 MinUI](https://github.com/shauninman/MinUI-Legacy-Trimui-Model-S/releases/tag/v1.7.6) の `.deps/MinUI-20210806-0.zip` です。純正ファーム由来のファイルはローカル試験用です。
+
+1. 新しいカードは通常の Retro-Go を一度起動し、領域拡張が完了してから電源を切ります。既存のカードは `RETROGO.BIN` を更新してください。
+2. 上記の入力を用意し、Docker が動作する WSL でリポジトリ直下から `sh linux-apps/build.sh` を実行してください。
+3. `build/rg-card/` **の中身**をカード直下にコピーします。空のディレクトリや隠しディレクトリも必要です。既存の PS メモリーカードやセーブは事前にバックアップしてください。
+4. ゲームと必要な RTP を上記のパスに配置して起動します。
 
 ## 操作方法
 
@@ -160,7 +185,7 @@ USB シリアルで SNES は `snesperf`、MD・GG・SMS は `mdperf` を送信�
 なお、ビルド時に組み込まれる `libretro/snes9x2005` および `libretro/Genesis-Plus-GX` には **非商用ライセンス条項** が含まれます。配布バイナリ（リリースアセット）は個人・非商用利用の範囲でご利用ください。
 
 本プロジェクトは以下のオープンソースプロジェクトの成果物を利用しています：
-- [Retro-Go](https://github.com/ducalex/retro-go) (Nofrendo / Gnuboy / UI テーマ仕様 — GPL-2.0)
+- [Retro-Go](https://github.com/ducalex/retro-go) (Nofrendo / Gnuboy / PCE-GO / UI テーマ仕様 — GPL-2.0)
 - [libretro/snes9x2005](https://github.com/libretro/snes9x2005) (Snes9x Non-Commercial / GPL-2.0 / MIT)
 - [libretro/gpsp](https://github.com/libretro/gpsp) (内蔵 Open GBA BIOS 含む — GPL-2.0)
 - [libretro/Genesis-Plus-GX](https://github.com/libretro/Genesis-Plus-GX) (Non-Commercial / GPL-2.0)

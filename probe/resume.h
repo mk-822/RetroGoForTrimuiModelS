@@ -8,6 +8,8 @@
 bool resume_boot(bool restore);
 bool resume_autoboot_enabled(void);
 bool resume_to_menu(void);
+bool resume_mark_linux(const char *path, unsigned system, unsigned row);
+bool resume_linux_selection(char *path, unsigned *system, unsigned *row);
 void resume_game_started(const char *path);
 void resume_poll(uint16_t buttons);
 void resume_finish(void);

@@ -10,7 +10,7 @@ STACK_SRV_SIZE = 0x40000;
 
 MEMORY
 {
-	ram     : org = 0x80000000, len = 8M
+	ram     : org = 0x80000000, len = 7680K /* 0x80780000 reserved for Linux handoff */
 	/* 0x80800000..0x80800fff is reserved for SD_BOOT_INFO written by SPL */
 	bss_ram : org = 0x80801000, len = 12M
 	heap    : org = 0x81401000, len = 43M

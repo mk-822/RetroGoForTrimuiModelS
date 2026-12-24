@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum RomSystem { ROM_NONE, ROM_NES, ROM_GB, ROM_SNES, ROM_GBA, ROM_GG, ROM_MD };
+enum RomSystem { ROM_NONE, ROM_NES, ROM_GB, ROM_SNES, ROM_GBA, ROM_GG, ROM_MD, ROM_PCE };
 enum { ROM_PATH_SIZE = 1024 };
 
 enum RomSystem rom_system(const char *name);

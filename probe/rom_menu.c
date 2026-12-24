@@ -8,6 +8,8 @@
 #include "ff.h"
 #include "ui_text.h"
 #include "ui_theme.h"
+#include "battery.h"
+#include "linux_boot.h"
 #include "ui_settings.h"
 
 #include <stdbool.h>
@@ -22,7 +24,7 @@ static char directory[ROM_PATH_SIZE] = "0:/Roms";
 static char message[80];
 static struct Entry {
     char name[ROM_PATH_SIZE];
-    bool folder;
+    bool folder, linux_game;
 } entries[ENTRY_LIMIT];
 static unsigned entry_count, cursor, first_row;
 static bool truncated, opened;
@@ -39,6 +41,9 @@ static const struct {
     {"gg", NULL, "GAME GEAR"},
     {"sms", NULL, "MASTER SYSTEM"},
     {"md", "gen", "MEGA DRIVE"},
+    {"pce", "tg16", "PC ENGINE"},
+    {"psx", "ps", "PLAYSTATION"},
+    {"easyrpg", NULL, "EasyRPG"},
     {"", NULL, "ALL FOLDERS"},
 };
 enum { SYSTEM_COUNT = sizeof(systems) / sizeof(systems[0]) };
@@ -61,6 +66,7 @@ static void draw_system(void)
         screen_rect(screen, (LCD_WIDTH - SYSTEM_COUNT * 10) / 2 + i * 10, LCD_HEIGHT - 9,
                     6, 2, i == system_cursor ? ui_theme.text : ui_theme.panel);
     }
+    battery_draw(screen, 284, 8);
     lcd_present();
 }
 
@@ -99,8 +105,9 @@ void rom_menu_draw(void)
     int brand = ui_theme_draw_brand(screen, 0);
     if (brand != 2) {
         ui_text(screen, brand ? 51 : 15, 13, 129, "RETRO-GO", 2, ui_theme.text);
-        ui_text(screen, 180, 17, 126, directory + 2, 1, ui_theme.text);
+        ui_text(screen, 165, 17, 109, directory + 2, 1, ui_theme.text);
     }
+    battery_draw(screen, 278, 17);
     if (message[0]) {
         ui_text(screen, 14, 207, 292, message, 1, ui_theme.text);
     }
@@ -133,6 +140,32 @@ void rom_menu_draw(void)
     lcd_present();
 }
 
+// One entry per request, limited to the game library.
+void rom_menu_list(const char *request, char *reply, size_t size)
+{
+    char *path;
+    unsigned long index = strtoul(request, &path, 10);
+    snprintf(reply, size, "ls=error\r\n");
+    if (path == request || strncmp(path, " /Roms", 6) || (path[6] && path[6] != '/') ||
+        strstr(path, "..") || strpbrk(path, "\\:") || index > 4096) return;
+    static FATFS volume;
+    DIR list;
+    if (f_mount(&volume, "0:", 1) == FR_OK && f_opendir(&list, path+1) == FR_OK) {
+        FILINFO entry;
+        while (f_readdir(&list, &entry) == FR_OK) {
+            if (!entry.fname[0]) { snprintf(reply, size, "ls=end\r\n"); break; }
+            if (!index--) {
+                if (strlen(entry.fname) + 6 < size)
+                    snprintf(reply, size, "%c %s\r\n", (entry.fattrib & AM_DIR) ? 'D' : 'F', entry.fname);
+                else snprintf(reply, size, "ls=long\r\n");
+                break;
+            }
+        }
+        f_closedir(&list);
+    }
+    f_mount(NULL, "0:", 0);
+}
+
 static void scan_select(const char *select_name)
 {
     opened = true;
@@ -158,9 +191,32 @@ static void scan_select(const char *select_name)
             tud_task();
             lcd_poll();
             bool folder = (info.fattrib & AM_DIR) != 0;
+            bool easy = !strncasecmp(directory, "0:/Roms/easyrpg", 15) &&
+                        (!directory[15] || directory[15] == '/');
+            bool psx = !strncasecmp(directory, "0:/Roms/psx/", 12) ||
+                       !strcasecmp(directory, "0:/Roms/psx") ||
+                       !strncasecmp(directory, "0:/Roms/ps/", 11) ||
+                       !strcasecmp(directory, "0:/Roms/ps");
+            bool linux_game = false;
+            if (base + 1 + strlen(info.fname) >= sizeof(directory)) continue;
+            if (easy && folder) {
+                if (!strcasecmp(info.fname, "rtp")) continue;
+                char db[ROM_PATH_SIZE + 16];
+                snprintf(db, sizeof(db), "%s/%s/RPG_RT.ldb", directory, info.fname);
+                linux_game = f_stat(db, NULL) == FR_OK;
+            } else if (psx && !folder) {
+                const char *ext = strrchr(info.fname, '.');
+                if (!ext) continue;
+                bool raw = !strcasecmp(ext, ".img") || !strcasecmp(ext, ".bin");
+                if (raw) {
+                    char cue[ROM_PATH_SIZE + 8];
+                    snprintf(cue, sizeof(cue), "%s/%.*s.cue", directory, (int)(ext-info.fname), info.fname);
+                    if (f_stat(cue, NULL) == FR_OK) continue;
+                }
+                linux_game = raw || !strcasecmp(ext, ".cue") || !strcasecmp(ext, ".iso") || !strcasecmp(ext, ".pbp");
+            }
             if (info.fname[0] == '.' || (info.fattrib & (AM_HID | AM_SYS)) ||
-                (!folder && rom_system(info.fname) == ROM_NONE) ||
-                base + 1 + strlen(info.fname) >= sizeof(directory)) {
+                (!folder && !linux_game && rom_system(info.fname) == ROM_NONE)) {
                 continue;
             }
             if (entry_count == ENTRY_LIMIT) {
@@ -169,7 +225,8 @@ static void scan_select(const char *select_name)
             }
             struct Entry *entry = &entries[entry_count++];
             strcpy(entry->name, info.fname);
-            entry->folder = folder;
+            entry->folder = folder && !linux_game;
+            entry->linux_game = linux_game;
         }
         f_closedir(&list);
         if (result != FR_OK) {
@@ -200,14 +257,21 @@ static void scan(void)
 static void restore_last_selection(void)
 {
     char last[ROM_PATH_SIZE];
-    if (resume_last_path(last, sizeof(last)) && strncmp(last, root, strlen(root)) == 0) {
+    unsigned tab = 0, row = 0;
+    bool linux_selected = resume_linux_selection(last, &tab, &row);
+    if ((linux_selected || resume_last_path(last, sizeof(last))) && strncmp(last, root, strlen(root)) == 0) {
         char *slash = strrchr(last, '/');
         if (slash && slash > last + strlen(root) - 1) {
             *slash = 0;
             const char *name = slash + 1;
             snprintf(directory, sizeof(directory), "%s", last);
-            browse_folders = true;
+            browse_folders = !linux_selected || tab >= SYSTEM_COUNT - 1;
+            if (linux_selected && tab < SYSTEM_COUNT) system_cursor = tab;
             scan_select(name);
+            if (linux_selected && row < MENU_ROWS && cursor >= row) {
+                first_row = cursor - row;
+                rom_menu_draw();
+            }
             return;
         }
     }
@@ -282,7 +346,12 @@ void rom_menu_press(uint16_t pressed)
     } else if ((pressed & ((1u << BUTTON_A) | (1u << BUTTON_START))) && entry_count) {
         char path[ROM_PATH_SIZE];
         snprintf(path, sizeof(path), "%s/%s", directory, entries[cursor].name);
-        if (entries[cursor].folder) {
+        if (entries[cursor].linux_game) {
+            strcpy(message, "Starting Linux...");
+            rom_menu_draw();
+            linux_boot(path, system_cursor, cursor - first_row, message, sizeof(message));
+            rom_menu_draw();
+        } else if (entries[cursor].folder) {
             strcpy(directory, path);
             scan();
         } else {

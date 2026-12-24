@@ -13,7 +13,14 @@
 enum { BLOCK_BYTES = 384, IDLE_LIMIT_MS = 15000 };
 static const char temporary[] = "0:/RGUPLOAD.TMP";
 static const char firmware[] = "0:/RETROGO.BIN";
-static const char backup[] = "0:/RETROGO.BAK";
+static const char firmware_backup[] = "0:/RETROGO.BAK";
+static const char *replacement_backup(const char *path)
+{
+    if (!strcasecmp(path, firmware)) return firmware_backup;
+    if (!strcasecmp(path, "0:/RGApps/init")) return "0:/RGApps/init.bak";
+    if (!strcasecmp(path, "0:/RGApps/easyrpg-player")) return "0:/RGApps/player.bak";
+    return NULL;
+}
 static FATFS volume;
 static FIL file;
 static char target[ROM_PATH_SIZE];
@@ -99,7 +106,7 @@ static const char *start(const char *command, bool can_start)
         return "mount";
     }
     FRESULT exists = f_stat(target, NULL);
-    if (exists == FR_OK && strcasecmp(target, firmware) != 0) {
+    if (exists == FR_OK && !replacement_backup(target)) {
         f_mount(NULL, "0:", 0);
         return "exists";
     }
@@ -165,7 +172,8 @@ static const char *commit(void)
     if (f_close(&file) != FR_OK) return "sync";
     if (!verify_disk()) return "readback";
     bool replaced = false;
-    if (strcasecmp(target, firmware) == 0 && f_stat(target, NULL) == FR_OK) {
+    const char *backup = replacement_backup(target);
+    if (backup && f_stat(target, NULL) == FR_OK) {
         FRESULT result = f_unlink(backup);
         if ((result != FR_OK && result != FR_NO_FILE) || f_rename(target, backup) != FR_OK) {
             return "backup";
@@ -181,9 +189,64 @@ static const char *commit(void)
     return NULL;
 }
 
+// Snapshot only named diagnostic files, without keeping FatFs mounted
+// between commands. Read offsets let a client resume after a USB timeout.
+static void read_log(const char *args, char *reply, size_t size)
+{
+    static const char *const names[] = {
+        "launch.txt", "boot.log", "kernel.log", "easy.log", "psx.log", "handoff.log"
+    };
+    static unsigned char data[65536];
+    static size_t length;
+    static int selected = -1;
+    char *end;
+    unsigned long pos = strtoul(args, &end, 10);
+    snprintf(reply, size, "log=error\r\n");
+    if (args == end || *end != ' ' || pos > sizeof(data)) return;
+    int id = 0;
+    while (id < (int)(sizeof(names)/sizeof(names[0])) && strcmp(names[id], end+1)) ++id;
+    if (id == (int)(sizeof(names)/sizeof(names[0]))) return;
+    if (!pos || id != selected) {
+        char path[48];
+        snprintf(path, sizeof(path), "0:/RGApps/%s", names[id]);
+        selected = -1;
+        if (f_mount(&volume, "0:", 1) == FR_OK) {
+            FRESULT rc = f_open(&file, path, FA_READ);
+            if (rc == FR_OK) {
+                UINT n = 0;
+                if (f_size(&file) > sizeof(data)) rc = f_lseek(&file, f_size(&file) - sizeof(data));
+                if (rc == FR_OK && f_read(&file, data, sizeof(data), &n) == FR_OK) {
+                    selected = id;
+                    length = n;
+                }
+                f_close(&file);
+            } else if (rc == FR_NO_FILE || rc == FR_NO_PATH) {
+                snprintf(reply, size, "log=missing\r\n");
+            }
+        }
+        f_mount(NULL, "0:", 0);
+    }
+    if (selected != id || pos > length) return;
+    static const char hex[] = "0123456789abcdef";
+    // Keep each line in one full-speed CDC packet.
+    if (size > 64) size = 64;
+    int count = snprintf(reply, size, "log=%lu ", pos);
+    while (pos < length && (size_t)count + 5 <= size) {
+        unsigned byte = data[pos++];
+        reply[count++] = hex[byte >> 4];
+        reply[count++] = hex[byte & 15];
+    }
+    strcpy(reply + count, "\r\n");
+}
+
 bool usb_file_command(const char *command, bool can_start, char *reply, size_t size)
 {
     const char *error = NULL;
+    if (!active && !strncmp(command, "log ", 4)) {
+        if (can_start) read_log(command + 4, reply, size);
+        else snprintf(reply, size, "log=busy\r\n");
+        return true;
+    }
     if (strncmp(command, "put ", 4) == 0) {
         error = start(command + 4, can_start);
         if (!error) snprintf(reply, size, "put=ready\r\n");

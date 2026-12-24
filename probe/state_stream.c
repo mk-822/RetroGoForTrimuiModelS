@@ -67,6 +67,11 @@ size_t state_fwrite(const void *data, size_t size, size_t count, FILE *file)
     return count;
 }
 
+long state_ftell(FILE *file)
+{
+    return file == &placeholder ? (long)stream.offset : ftell(file);
+}
+
 int state_fseek(FILE *file, long offset, int origin)
 {
     if (file != &placeholder) {

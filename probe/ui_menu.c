@@ -10,6 +10,7 @@
 #include "ui_settings.h"
 #include "ui_text.h"
 #include "ui_theme.h"
+#include "battery.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -88,6 +89,7 @@ static void draw(void)
             case ROM_SNES: title = "OPTIONS (SNES)"; break;
             case ROM_GBA: title = "OPTIONS (GBA)"; break;
             case ROM_GG: title = "OPTIONS (GG/SMS)"; break;
+            case ROM_PCE: title = "OPTIONS (PCE)"; break;
             case ROM_MD: title = "OPTIONS (MD/GEN)"; break;
             default: title = "OPTIONS"; break;
         }
@@ -105,6 +107,7 @@ static void draw(void)
     screen_rect(pixels, x, y, w, h, ui_theme.dialog_border);
     screen_rect(pixels, x + 1, y + 1, w - 2, h - 2, ui_theme.dialog_bg);
     ui_text(pixels, x + 10, y + 5, w - 20, title, 1, ui_theme.dialog_fg);
+    battery_draw(pixels, x + w - 37, y + 5);
     screen_rect(pixels, x + 8, y + 20, w - 16, 1, ui_theme.dialog_border);
     for (unsigned i = 0; i < rows; ++i) {
         unsigned row = y + 24 + 16 * i;
@@ -167,6 +170,11 @@ void ui_menu_open(bool in_game)
         open_options();
     }
     draw();
+}
+
+void ui_menu_refresh(void)
+{
+    if (page != CLOSED) draw();
 }
 
 void ui_menu_poll(void)

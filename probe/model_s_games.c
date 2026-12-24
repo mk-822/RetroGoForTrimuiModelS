@@ -5,6 +5,7 @@
 #include "model_s_snes.h"
 #include "model_s_gba.h"
 #include "model_s_md.h"
+#include "model_s_pce.h"
 #include "rom_files.h"
 #include "resume.h"
 
@@ -25,6 +26,7 @@ static const struct GameCore cores[] = {
     [ROM_SNES] = {model_s_snes_start, model_s_snes_poll, model_s_snes_status, model_s_snes_stop, model_s_snes_state, model_s_snes_save_sram},
     [ROM_GBA] = {model_s_gba_start, model_s_gba_poll, model_s_gba_status, model_s_gba_stop, model_s_gba_state, model_s_gba_save_sram},
     [ROM_GG] = {model_s_md_start, model_s_md_poll, model_s_md_status, model_s_md_stop, model_s_md_state, model_s_md_save_sram},
+    [ROM_PCE] = {model_s_pce_start, model_s_pce_poll, model_s_pce_status, model_s_pce_stop, model_s_pce_state, NULL},
     [ROM_MD] = {model_s_md_start, model_s_md_poll, model_s_md_status, model_s_md_stop, model_s_md_state, model_s_md_save_sram}
 };
 static enum RomSystem current;

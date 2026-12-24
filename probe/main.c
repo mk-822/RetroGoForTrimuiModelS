@@ -9,6 +9,8 @@
 #include "model_s_lcd.h"
 #include "model_s_snes.h"
 #include "model_s_md.h"
+#include "battery.h"
+#include "linux_boot.h"
 #include "model_s_sd.h"
 #include "rom_menu.h"
 #include "rom_files.h"
@@ -50,6 +52,7 @@ int main(void)
     SD_BOOT_INFO->tag = 0;
     board_init();
     buttons_init();
+    battery_init();
     lcd_begin_wake();
     const tusb_rhport_init_t usb = {
         .role = TUSB_ROLE_DEVICE,
@@ -67,6 +70,7 @@ int main(void)
     bool autoboot = resume_autoboot_enabled();
     bool resumed = resume_boot(from_sd && !suppress_boot_menu && autoboot);
     lcd_finish_wake();
+    battery_poll(tusb_time_millis_api());
     if (!resumed) {
         rom_menu_open();
     }
@@ -84,6 +88,7 @@ int main(void)
         lcd_poll();
         uint32_t now = tusb_time_millis_api();
         speaker_poll(now);
+        battery_poll(now);
         usb_file_poll(now, tud_cdc_ready());
         if (suppress_boot_menu && !buttons_boot_menu_held()) {
             suppress_boot_menu = false;
@@ -134,6 +139,13 @@ int main(void)
         }
         resume_poll(0);
         ui_menu_poll();
+        static unsigned displayed = 99;
+        unsigned level = battery_adc() ? battery_bars() : 5;
+        if (!diagnostic && !usb_file_active() && !resume_writing() && displayed != level) {
+            displayed = level;
+            if (ui_menu_active()) ui_menu_refresh();
+            else if (!model_s_game_running()) rom_menu_draw();
+        }
         if (!tud_cdc_ready()) {
             announced = false;
             overflow = false;
@@ -162,6 +174,25 @@ int main(void)
                 send_line("put=error line\r\n");
             } else if (!overflow && strcmp(command, "ping") == 0) {
                 send_line("pong\r\n");
+            } else if (!overflow && !model_s_game_running() && !ui_menu_active() && !diagnostic &&
+                       (!strncmp(command, "linux /Roms/easyrpg/", 20) || !strncmp(command, "linux /Roms/psx/", 16)) &&
+                       !strstr(command, "..") && !strpbrk(command, "\\:") && strlen(command + 6) < ROM_PATH_SIZE-2) {
+                char path[ROM_PATH_SIZE], problem[96];
+                memcpy(path, "0:", 2);
+                strcpy(path+2, command+6);
+                send_line("linux=starting\r\n");
+                linux_boot(path, ~0u, 0, problem, sizeof(problem));
+                send_line(problem);
+                send_line("\r\n");
+            } else if (!overflow && strcmp(command, "battery") == 0) {
+                char result[48];
+                snprintf(result, sizeof(result), "battery adc=%u bars=%u\r\n", battery_adc(), battery_bars());
+                send_line(result);
+            } else if (!overflow && !model_s_game_running() && !usb_file_active() &&
+                       !strncmp(command, "ls ", 3)) {
+                char result[MAX_REPLY];
+                rom_menu_list(command + 3, result, sizeof(result));
+                send_line(result);
             } else if (!overflow && strcmp(command, "uptime") == 0) {
                 char reply[40];
                 snprintf(reply, sizeof(reply), "uptime_ms=%lu\r\n",

@@ -25,7 +25,10 @@ SRC_C += model_s_nes.c map069.c
 SRC_C += model_s_gb.c model_s_snes.c model_s_gba.c model_s_md.c model_s_games.c rom_files.c rom_menu.c
 SRC_C += resume.c state_stream.c nes_state.c snes_sa1.c snes_apu_blargg.c gpgx_loadrom.c
 SRC_C += ui_menu.c ui_settings.c ui_theme.c ui_text.c
-SRC_C += usb_file.c sd_expand.c
+PCE_DIR = pce-go
+PCE_CORE = $(addprefix $(PCE_DIR)/,pce-go.c pce.c gfx.c psg.c h6280.c)
+SRC_C += model_s_pce.c battery.c $(PCE_CORE)
+SRC_C += linux_boot.c usb_file.c sd_expand.c
 SRC_C += $(RETRO_LIBS)/cJSON/cJSON.c $(RETRO_LIBS)/lodepng/lodepng.c
 SRC_C += lib/emu2149/emu2149.c
 NES_CORE := $(filter-out $(NOFRENDO)/nes/state.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(NOFRENDO)/*.c $(TOP)/$(NOFRENDO)/nes/*.c $(TOP)/$(NOFRENDO)/mappers/*.c)))
@@ -58,7 +61,7 @@ $(BUILD)/obj/%.o: %.cc
 $(OBJ): Makefile
 $(BUILD)/obj/jfdot12x10_asm.o: jfdot12x10.bin
 $(BUILD)/obj/model_s_sd.o $(BUILD)/obj/storage_test.o $(BUILD)/obj/rom_files.o $(BUILD)/obj/rom_menu.o $(BUILD)/obj/resume.o \
-$(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/usb_file.o $(BUILD)/obj/sd_expand.o \
+$(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/linux_boot.o $(BUILD)/obj/usb_file.o $(BUILD)/obj/sd_expand.o \
 $(BUILD)/obj/lib/fatfs/source/ff.o $(BUILD)/obj/lib/fatfs/source/ffunicode.o: CFLAGS += -include ffconf.h
 $(addprefix $(BUILD)/obj/,$(NES_CORE:.c=.o)): CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format
 # Nofrendo selects its bytewise reads with this define. Only the CPU uses it here.
@@ -86,4 +89,5 @@ $(BUILD)/obj/nes_state.o: CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3 -fwrapv 
 $(BUILD)/obj/gnuboy/gnuboy.o: CFLAGS += -DREDIRECT_STATE_STREAM -include state_stream.h
 $(BUILD)/obj/$(RETRO_LIBS)/lodepng/lodepng.o: CFLAGS += -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_DISK -Wno-error
 $(BUILD)/obj/$(RETRO_LIBS)/cJSON/cJSON.o: CFLAGS += -Wno-float-equal
+$(addprefix $(BUILD)/obj/,$(PCE_CORE:.c=.o)) $(BUILD)/obj/model_s_pce.o: CFLAGS += -I$(PCE_DIR) -Dpsg_init=pce_psg_init -Dgfx_init=pce_gfx_init -Dgfx_reset=pce_gfx_reset -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format -DREDIRECT_STATE_STREAM -include state_stream.h -DSaveState=pce_save_state -DLoadState=pce_load_state
 -include $(OBJ:.o=.d)

@@ -17,6 +17,8 @@ param(
     [int]$SampleSeconds = 1,
     [switch]$MenuStatus,
     [switch]$BootInfo,
+    [ValidateSet('launch.txt','boot.log','kernel.log','easy.log','psx.log','handoff.log')]
+    [string[]]$LinuxLog,
     [switch]$ResumeStatus,
     [switch]$UiStatus,
     [switch]$Restore,
@@ -110,6 +112,26 @@ try {
         throw "Unexpected uptime response '$uptime'."
     }
     Write-Output $line, $uptime
+
+    foreach ($name in $LinuxLog) {
+        $data = [Collections.Generic.List[byte]]::new()
+        while ($true) {
+            $port.WriteLine("log $($data.Count) $name")
+            $packet = $port.ReadLine().TrimEnd("`r")
+            if ($packet -eq 'log=missing') { break }
+            if ($packet -notmatch '^log=(\d+) ((?:[0-9a-f]{2})*)$' -or [int]$Matches[1] -ne $data.Count) {
+                throw "Invalid log reply for $name ($packet). Return to the launcher before reading."
+            }
+            $hex = $Matches[2]
+            if (!$hex) { break }
+            for ($i = 0; $i -lt $hex.Length; $i += 2) {
+                $data.Add([Convert]::ToByte($hex.Substring($i, 2), 16))
+            }
+        }
+        Write-Output "--- $name ---"
+        if ($packet -eq 'log=missing') { Write-Output '(missing)' }
+        else { Write-Output ([Text.Encoding]::UTF8.GetString($data.ToArray())) }
+    }
 
     if ($BootInfo) {
         $port.WriteLine('boot')
@@ -240,7 +262,7 @@ try {
         $game = $port.ReadLine().TrimEnd("`r")
         $port.ReadTimeout = 3000
         Write-Output $game
-        if ($game -notmatch '^game=ok (mapper=\d+|system=(GB|GBC|SNES|MD|GG|SMS)) crc=[0-9a-f]{8} hz=(50|60)$') {
+        if ($game -notmatch '^game=ok (mapper=\d+|system=(GB|GBC|SNES|MD|GG|SMS|PCE)) crc=[0-9a-f]{8} hz=(50|60)$') {
             throw "The ROM did not start. Received '$game'."
         }
     }
@@ -262,7 +284,7 @@ try {
                 $currentGame.Drawn -le $previousGame.Drawn -or $currentGame.Dac -le $previousGame.Dac)) {
                 throw 'Emulation, LCD updates, or audio playback stalled.'
             }
-            if ($previousGame -and $line -match '^game=running system=(SNES|MD|GG|SMS) ') {
+            if ($previousGame -and $line -match '^game=running system=(SNES|MD|GG|SMS|PCE) ') {
                 # Measure the actual interval including USB response latency.
                 $elapsed = ($currentGame.Dac - $previousGame.Dac) / 16000.0
                 $emulated = $currentGame.Frames - $previousGame.Frames

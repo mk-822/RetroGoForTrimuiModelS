@@ -170,7 +170,7 @@ roms_clus = next_clus
 next_clus += 1
 fat[roms_clus] = 0xFFFF
 sub_entries = []
-for sub in (b"NES        ", b"GB         ", b"GBC        ", b"SNES       ", b"GBA        "):
+for sub in (b"NES        ", b"GB         ", b"GBC        ", b"SNES       ", b"GBA        ", b"PCE        "):
     sc = make_dir_cluster(roms_clus, [])
     sub_entries.append(make_dirent(sub, 0x10, sc, 0))
 roms_buf = bytearray(CLUSTER_SIZE)

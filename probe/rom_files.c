@@ -31,6 +31,7 @@ enum RomSystem rom_system(const char *name)
         char c = ext[i];
         lower[i] = c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
     }
+    if (!strcmp(lower, ".pce")) return ROM_PCE;
     if (strcmp(lower, ".nes") == 0) {
         return ROM_NES;
     }

@@ -46,6 +46,25 @@ for source in probe/*; do
         cp "$source" "$destination"
     fi
 done
+# ARM926 cannot load halfwords at odd addresses. Fetch the two bytes
+# independently, including operands that cross an 8 KiB mapper boundary.
+python3 - "$tinyusb/lib/retro-go/retro-core/components/pce-go" "$stage/pce-go" <<'PY'
+from pathlib import Path
+import sys
+source, dest = map(Path, sys.argv[1:])
+dest.mkdir(exist_ok=True)
+for item in source.glob('*.[ch]'):
+    data = item.read_text()
+    if item.name == 'pce.h':
+        old = 'return (*((uint16_t*)(PageR[addr >> 13] + (addr))));'
+        assert old in data
+        data = data.replace(old, 'uint16_t lo = pce_read8(addr); return lo | (pce_read8((uint16_t)(addr + 1)) << 8);')
+        data = data.replace('*((uint16_t*)(PageW[addr >> 13] + (addr))) = word;',
+                            'pce_write8(addr, word); pce_write8((uint16_t)(addr + 1), word >> 8);')
+    target = dest / item.name
+    if not target.exists() or target.read_text() != data:
+        target.write_text(data)
+PY
 for source in probe/gpgx/*; do
     [ -f "$source" ] || continue
     destination=$stage/gpgx/${source##*/}
