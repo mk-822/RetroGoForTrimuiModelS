@@ -85,6 +85,9 @@ int main(void)
     bool overflow = false;
     bool diagnostic = false;
     bool wait_release = false;
+    bool system_sleeping = false;
+    bool sleep_paused_game = false;
+    uint32_t last_activity_ms = menu_ms;
     uint16_t previous_buttons = 0;
     uint16_t repeat_key = 0;
     uint32_t repeat_next_ms = 0;
@@ -119,49 +122,69 @@ int main(void)
             if ((keys.held & fel_buttons) == fel_buttons) {
                 return_to_fel();
             }
-            if (in_menu && (newly_held & dpad_mask)) {
-                // Track most recently pressed D-pad direction for key repeat.
-                uint16_t d = newly_held & dpad_mask;
-                repeat_key = (uint16_t)(d & (uint16_t)(0u - d));
-                repeat_next_ms = now + 320u;
-            } else if (!in_menu || (repeat_key && !(keys.held & repeat_key))) {
+            if (system_sleeping) {
                 repeat_key = 0;
-            }
-            if (music_player_active()) {
-                music_player_press(newly_held);
-            } else if (ui_menu_active()) {
-                ui_menu_press(newly_held);
-                wait_release = !ui_menu_active();
-            } else if (model_s_game_running()) {
                 if (newly_held & (1u << BUTTON_MENU)) {
-                    if (model_s_game_system() == ROM_MD || model_s_game_system() == ROM_GG)
-                        model_s_md_pause();
-                    ui_menu_open(true);
+                    system_sleeping = false;
+                    lcd_set_backlight(true);
+                    if (sleep_paused_game) {
+                        speaker_pcm_pause(false);
+                        sleep_paused_game = false;
+                    }
+                    wait_release = true;
+                    last_activity_ms = now;
                 }
-            } else if (diagnostic && (newly_held & (1u << BUTTON_MENU))) {
-                diagnostic = false;
-                rom_menu_draw();
-            } else if (diagnostic) {
-                if (newly_held & (1u << BUTTON_START)) {
-                    speaker_start();
+                previous_buttons = keys.held;
+                if (!keys.held) {
+                    wait_release = false;
                 }
-                display_test_draw(keys);
-            } else if (newly_held & (1u << BUTTON_X)) {
-                diagnostic = true;
-                display_test_draw(keys);
-            } else if (newly_held & (1u << BUTTON_MENU)) {
-                ui_menu_open(false);
             } else {
-                rom_menu_press(newly_held);
+                last_activity_ms = now;
+                if (in_menu && (newly_held & dpad_mask)) {
+                    // Track most recently pressed D-pad direction for key repeat.
+                    uint16_t d = newly_held & dpad_mask;
+                    repeat_key = (uint16_t)(d & (uint16_t)(0u - d));
+                    repeat_next_ms = now + 320u;
+                } else if (!in_menu || (repeat_key && !(keys.held & repeat_key))) {
+                    repeat_key = 0;
+                }
+                if (music_player_active()) {
+                    music_player_press(newly_held);
+                } else if (ui_menu_active()) {
+                    ui_menu_press(newly_held);
+                    wait_release = !ui_menu_active();
+                } else if (model_s_game_running()) {
+                    if (newly_held & (1u << BUTTON_MENU)) {
+                        if (model_s_game_system() == ROM_MD || model_s_game_system() == ROM_GG)
+                            model_s_md_pause();
+                        ui_menu_open(true);
+                    }
+                } else if (diagnostic && (newly_held & (1u << BUTTON_MENU))) {
+                    diagnostic = false;
+                    rom_menu_draw();
+                } else if (diagnostic) {
+                    if (newly_held & (1u << BUTTON_START)) {
+                        speaker_start();
+                    }
+                    display_test_draw(keys);
+                } else if (newly_held & (1u << BUTTON_X)) {
+                    diagnostic = true;
+                    display_test_draw(keys);
+                } else if (newly_held & (1u << BUTTON_MENU)) {
+                    ui_menu_open(false);
+                } else {
+                    rom_menu_press(newly_held);
+                }
+                previous_buttons = keys.held;
+                if (!keys.held) {
+                    wait_release = false;
+                }
             }
-            previous_buttons = keys.held;
-            if (!keys.held) {
-                wait_release = false;
-            }
-        } else if (repeat_key && in_menu && !wait_release &&
+        } else if (!system_sleeping && repeat_key && in_menu && !wait_release &&
                    (music_player_active() || !usb_file_active()) &&
                    (previous_buttons & repeat_key) &&
                    (int32_t)(now - repeat_next_ms) >= 0) {
+            last_activity_ms = now;
             repeat_next_ms = now + 75u;
             if (music_player_active()) {
                 music_player_press(repeat_key);
@@ -170,14 +193,54 @@ int main(void)
             } else {
                 rom_menu_press(repeat_key);
             }
-        } else if (!in_menu) {
+        } else if (!in_menu || system_sleeping) {
             repeat_key = 0;
         }
+        if (!system_sleeping && previous_buttons != 0) {
+            last_activity_ms = now;
+        }
+
+        uint32_t timeout_ms = ui_settings_timeout_ms();
+        if (timeout_ms == 0 || system_sleeping || usb_file_active() || resume_writing()) {
+            last_activity_ms = now;
+        } else if (music_player_active()) {
+            bool allow_music = ui_settings.screen_timeout_scope == TIMEOUT_SCOPE_MENU_MUSIC ||
+                               ui_settings.screen_timeout_scope == TIMEOUT_SCOPE_ALWAYS;
+            if (!allow_music || music_player_screen_off()) {
+                last_activity_ms = now;
+            } else if (now - last_activity_ms >= timeout_ms) {
+                music_player_set_screen_off(true);
+                last_activity_ms = now;
+            }
+        } else {
+            bool in_game_play = model_s_game_running() && !ui_menu_active();
+            bool allow = (in_game_play || diagnostic)
+                ? (ui_settings.screen_timeout_scope == TIMEOUT_SCOPE_ALWAYS)
+                : true;
+            if (!allow) {
+                last_activity_ms = now;
+            } else if (now - last_activity_ms >= timeout_ms) {
+                system_sleeping = true;
+                repeat_key = 0;
+                if (in_game_play) {
+                    if (model_s_game_system() == ROM_MD || model_s_game_system() == ROM_GG) {
+                        model_s_md_pause();
+                    }
+                    speaker_pcm_pause(true);
+                    sleep_paused_game = true;
+                } else {
+                    sleep_paused_game = false;
+                }
+                lcd_set_backlight(false);
+                last_activity_ms = now;
+            }
+        }
+
         if (music_player_active()) {
             music_player_poll();
             continue;
         }
-        if (!ui_menu_active()) {
+        if (!ui_menu_active() && !system_sleeping) {
             uint16_t game_buttons = wait_release ? 0 : previous_buttons;
             model_s_game_poll(game_buttons);
         }
@@ -185,7 +248,7 @@ int main(void)
         ui_menu_poll();
         static unsigned displayed = 99;
         unsigned level = battery_adc() ? battery_bars() : 5;
-        if (!diagnostic && !usb_file_active() && !resume_writing() && displayed != level) {
+        if (!diagnostic && !usb_file_active() && !resume_writing() && !system_sleeping && displayed != level) {
             displayed = level;
             if (ui_menu_active()) ui_menu_refresh();
             else if (!model_s_game_running()) rom_menu_draw();

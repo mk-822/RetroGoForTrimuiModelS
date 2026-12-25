@@ -619,7 +619,7 @@ static bool open_track(unsigned idx, bool autoplay)
     unsigned out_rate = usb_audio_connected() ? usb_audio_sample_rate() : 48000u;
     if (!music_decoder_open_subtrack(full_path, e->subtrack, e->dur_sec, e->fade_sec,
                                      title_override, out_rate, &track_info)) {
-        show_toast("読込エラー", 2000);
+        show_toast(ui_lang_ja() ? "読込エラー" : "Load error", 2000);
         playing = false;
         return false;
     }
@@ -808,7 +808,9 @@ static void draw_player(void)
     screen_rect(px, 166 + (fill_w > 0 ? fill_w - 1u : 0u), 134, 3, 6, text);
 
     // Right Pane Bottom: 6-button grid (3 cols x 2 rows, 50x40 each)
-    static const char *const loop_labels[3] = {"順再生", "全曲", "1曲"};
+    bool ja = ui_lang_ja();
+    static const char *const loop_labels_en[3] = {"Order", "All", "One"};
+    static const char *const loop_labels_ja[3] = {"順再生", "全曲", "1曲"};
     const char *const *loop_icons[3] = {icon_loop_none, icon_loop_folder, icon_loop_one};
 
     const char *const *btn_icons[6] = {
@@ -820,12 +822,12 @@ static void draw_player(void)
         icon_exit
     };
     const char *btn_labels[6] = {
-        "前へ",
-        playing ? "停止" : "再生",
-        "次へ",
-        loop_labels[loop_mode],
-        "消灯",
-        "終了"
+        ja ? "前へ" : "Prev",
+        playing ? (ja ? "停止" : "Pause") : (ja ? "再生" : "Play"),
+        ja ? "次へ" : "Next",
+        (ja ? loop_labels_ja : loop_labels_en)[loop_mode],
+        ja ? "消灯" : "LCD Off",
+        ja ? "終了" : "Exit"
     };
     bool btn_active[6] = {false, playing, false, loop_mode != LOOP_NONE, false, false};
 
@@ -1014,6 +1016,24 @@ bool music_player_active(void)
     return active;
 }
 
+bool music_player_screen_off(void)
+{
+    return active && screen_off;
+}
+
+void music_player_set_screen_off(bool off)
+{
+    if (!active || screen_off == off) {
+        return;
+    }
+    screen_off = off;
+    lcd_set_backlight(!off);
+    if (!off) {
+        needs_redraw = true;
+        draw_player();
+    }
+}
+
 void music_player_press(uint16_t newly_held)
 {
     if (!active || !newly_held) return;
@@ -1114,16 +1134,16 @@ void music_player_poll(void)
         unsigned rate = usb_audio_sample_rate();
         music_decoder_set_output_rate(rate);
         music_audio_set_route(rate, true);
-        show_toast("USB DAC 接続", 1800);
+        show_toast(ui_lang_ja() ? "USB DAC 接続" : "USB DAC connected", 1800);
     } else if (ev == USB_AUDIO_EVENT_DISCONNECTED) {
         music_decoder_set_output_rate(48000u);
         music_audio_set_route(48000u, false);
         if (playing) {
             playing = false;
             music_audio_set_paused(true);
-            show_toast("USB 抜去：一時停止", 2200);
+            show_toast(ui_lang_ja() ? "USB 抜去：一時停止" : "USB removed: Paused", 2200);
         } else {
-            show_toast("USB DAC 抜去", 1600);
+            show_toast(ui_lang_ja() ? "USB DAC 抜去" : "USB DAC removed", 1600);
         }
     }
 

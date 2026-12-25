@@ -114,7 +114,7 @@ void rom_menu_draw(void)
         ui_text(screen, 14, 207, 292, message, 1, ui_theme.text);
     }
     if (!entry_count && !message[0]) {
-        ui_text(screen, 14, 64, 292, "No supported games", 1, ui_theme.text);
+        ui_text(screen, 14, 64, 292, ui_lang_ja() ? "対応ファイルがありません" : "No supported games", 1, ui_theme.text);
     }
     for (unsigned row = 0; row < MENU_ROWS && first_row + row < entry_count; ++row) {
         unsigned index = first_row + row;
@@ -135,7 +135,9 @@ void rom_menu_draw(void)
         ui_text(screen, 25, y + 3, 280, item->name, 1, fg);
     }
     screen_rect(screen, 8, 220, 304, 16, ui_theme.panel);
-    ui_text(screen, 14, 222, 260, "A Open    B Back    MENU Options", 1, ui_theme.text);
+    ui_text(screen, 14, 222, 260,
+            ui_lang_ja() ? "A 開く  B 戻る  MENU オプション" : "A Open    B Back    MENU Options",
+            1, ui_theme.text);
     char count[24];
     snprintf(count, sizeof(count), "%u/%u%s", entry_count ? cursor + 1 : 0, entry_count, truncated ? "+" : "");
     ui_text(screen, 306 - ui_text_width(count), 222, 60, count, 1, ui_theme.text);
@@ -181,7 +183,8 @@ static void scan_select(const char *select_name)
     truncated = false;
     message[0] = 0;
     if (result != FR_OK) {
-        snprintf(message, sizeof(message), "MICROSD OR ROMS UNAVAILABLE");
+        snprintf(message, sizeof(message), "%s",
+                 ui_lang_ja() ? "SDまたはROMが見つかりません" : "MICROSD OR ROMS UNAVAILABLE");
     } else {
         size_t base = strlen(directory);
         for (;;) {
@@ -232,7 +235,8 @@ static void scan_select(const char *select_name)
         }
         f_closedir(&list);
         if (result != FR_OK) {
-            snprintf(message, sizeof(message), "DIRECTORY READ FAILED");
+            snprintf(message, sizeof(message), "%s",
+                     ui_lang_ja() ? "フォルダを読み込めません" : "DIRECTORY READ FAILED");
         }
         qsort(entries, entry_count, sizeof(entries[0]), compare_entries);
         if (select_name && select_name[0]) {
@@ -349,7 +353,7 @@ void rom_menu_press(uint16_t pressed)
         char path[ROM_PATH_SIZE];
         snprintf(path, sizeof(path), "%s/%s", directory, entries[cursor].name);
         if (entries[cursor].linux_game) {
-            strcpy(message, "Starting Linux...");
+            strcpy(message, ui_lang_ja() ? "Linuxを起動中..." : "Starting Linux...");
             rom_menu_draw();
             linux_boot(path, system_cursor, cursor - first_row, message, sizeof(message));
             rom_menu_draw();
@@ -357,18 +361,18 @@ void rom_menu_press(uint16_t pressed)
             strcpy(directory, path);
             scan();
         } else if (rom_system(entries[cursor].name) == ROM_MUSIC) {
-            strcpy(message, "LOADING");
+            strcpy(message, ui_lang_ja() ? "読み込み中..." : "LOADING");
             rom_menu_draw();
             if (!music_player_start(path, system_cursor)) {
-                strcpy(message, "COULD NOT OPEN AUDIO");
+                strcpy(message, ui_lang_ja() ? "音声を開けませんでした" : "COULD NOT OPEN AUDIO");
                 rom_menu_draw();
             }
         } else {
-            strcpy(message, "LOADING");
+            strcpy(message, ui_lang_ja() ? "読み込み中..." : "LOADING");
             rom_menu_draw();
             char reply[112];
             if (!model_s_game_start(path, reply, sizeof(reply))) {
-                strcpy(message, "COULD NOT OPEN ROM");
+                strcpy(message, ui_lang_ja() ? "ROMを開けませんでした" : "COULD NOT OPEN ROM");
                 rom_menu_draw();
             } else {
                 resume_load_current();

@@ -16,6 +16,7 @@ static const uint32_t magic_v3 = 0x33554752; // RGU3
 static const uint32_t magic_v4 = 0x34554752; // RGU4
 static const uint32_t magic_v5 = 0x35554752; // RGU5
 static const uint32_t magic_v6 = 0x36554752; // RGU6
+static const uint32_t magic_v7 = 0x37554752; // RGU7
 
 struct UiSettingsV1 {
     char theme[THEME_NAME_LENGTH];
@@ -57,13 +58,47 @@ struct SettingsFileV4 {
     } prefs;
     uint32_t crc;
 };
+struct UiSettingsV5 {
+    char theme[THEME_NAME_LENGTH];
+    uint8_t scaling, filter, brightness, volume, variant;
+    uint8_t system_scaling[UI_SYSTEM_COUNT];
+    uint8_t system_filter[UI_SYSTEM_COUNT];
+};
 struct SettingsFileV5 {
+    uint32_t magic;
+    struct UiSettingsV5 prefs;
+    uint32_t crc;
+};
+struct SettingsFileV7 {
     uint32_t magic;
     struct UiSettings prefs;
     uint32_t crc;
 };
 
-struct UiSettings ui_settings = {.theme = "Dusk", .brightness = 80, .volume = 60, .variant = 1};
+struct UiSettings ui_settings = {
+    .theme = "Dusk",
+    .brightness = 80,
+    .volume = 60,
+    .variant = 1,
+    .screen_timeout = SCREEN_TIMEOUT_OFF,
+    .screen_timeout_scope = TIMEOUT_SCOPE_MENU,
+    .language = LANG_EN
+};
+
+uint32_t ui_settings_timeout_ms(void)
+{
+    switch (ui_settings.screen_timeout) {
+        case SCREEN_TIMEOUT_30S: return 30000u;
+        case SCREEN_TIMEOUT_1M: return 60000u;
+        case SCREEN_TIMEOUT_5M: return 300000u;
+        default: return 0u;
+    }
+}
+
+bool ui_lang_ja(void)
+{
+    return ui_settings.language == LANG_JA;
+}
 
 static uint8_t migrate_brightness(uint8_t old_level)
 {
@@ -151,10 +186,27 @@ void ui_settings_load(void)
             struct SettingsFileV3 v3;
             struct SettingsFileV4 v4;
             struct SettingsFileV5 v5;
+            struct SettingsFileV7 v7;
         } record;
         UINT count = 0;
         if (f_read(&file, &record, sizeof(record), &count) == FR_OK) {
-            if (count == sizeof(record.v5) && record.v5.magic == magic_v6 &&
+            if (count == sizeof(record.v7) && record.v7.magic == magic_v7 &&
+                record.v7.crc == rg_crc32(0, (const uint8_t *)&record.v7, offsetof(struct SettingsFileV7, crc)) &&
+                valid_common_pct(record.v7.prefs.theme, record.v7.prefs.scaling, record.v7.prefs.filter,
+                                 record.v7.prefs.brightness, record.v7.prefs.volume, record.v7.prefs.variant) &&
+                record.v7.prefs.screen_timeout < SCREEN_TIMEOUT_COUNT &&
+                record.v7.prefs.screen_timeout_scope < TIMEOUT_SCOPE_COUNT &&
+                record.v7.prefs.language < LANG_COUNT) {
+                bool sys_ok = true;
+                for (unsigned i = 0; i < UI_SYSTEM_COUNT; ++i) {
+                    if (record.v7.prefs.system_scaling[i] >= SCALE_COUNT || record.v7.prefs.system_filter[i] >= FILTER_COUNT) {
+                        sys_ok = false;
+                    }
+                }
+                if (sys_ok) {
+                    ui_settings = record.v7.prefs;
+                }
+            } else if (count == sizeof(record.v5) && record.v5.magic == magic_v6 &&
                 record.v5.crc == rg_crc32(0, (const uint8_t *)&record.v5, offsetof(struct SettingsFileV5, crc)) &&
                 valid_common_pct(record.v5.prefs.theme, record.v5.prefs.scaling, record.v5.prefs.filter,
                                  record.v5.prefs.brightness, record.v5.prefs.volume, record.v5.prefs.variant)) {
@@ -165,7 +217,10 @@ void ui_settings_load(void)
                     }
                 }
                 if (sys_ok) {
-                    ui_settings = record.v5.prefs;
+                    memcpy(&ui_settings, &record.v5.prefs, sizeof(record.v5.prefs));
+                    ui_settings.screen_timeout = SCREEN_TIMEOUT_OFF;
+                    ui_settings.screen_timeout_scope = TIMEOUT_SCOPE_MENU;
+                    ui_settings.language = LANG_EN;
                 }
             } else if (count == sizeof(record.v5) && record.v5.magic == magic_v5 &&
                 record.v5.crc == rg_crc32(0, (const uint8_t *)&record.v5, offsetof(struct SettingsFileV5, crc)) &&
@@ -178,9 +233,12 @@ void ui_settings_load(void)
                     }
                 }
                 if (sys_ok) {
-                    ui_settings = record.v5.prefs;
+                    memcpy(&ui_settings, &record.v5.prefs, sizeof(record.v5.prefs));
                     ui_settings.brightness = migrate_brightness(record.v5.prefs.brightness);
                     ui_settings.volume = migrate_volume(record.v5.prefs.volume);
+                    ui_settings.screen_timeout = SCREEN_TIMEOUT_OFF;
+                    ui_settings.screen_timeout_scope = TIMEOUT_SCOPE_MENU;
+                    ui_settings.language = LANG_EN;
                 }
             } else if (count == sizeof(record.v4) && record.v4.magic == magic_v4 &&
                 record.v4.crc == rg_crc32(0, (const uint8_t *)&record.v4, offsetof(struct SettingsFileV4, crc)) &&
@@ -279,10 +337,10 @@ bool ui_settings_save(void)
     FIL file;
     bool ok = false;
     if (f_mount(&volume, "0:", 1) == FR_OK && f_open(&file, settings_path, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
-        struct SettingsFileV5 record = {0};
-        record.magic = magic_v6;
+        struct SettingsFileV7 record = {0};
+        record.magic = magic_v7;
         record.prefs = ui_settings;
-        record.crc = rg_crc32(0, (const uint8_t *)&record, offsetof(struct SettingsFileV5, crc));
+        record.crc = rg_crc32(0, (const uint8_t *)&record, offsetof(struct SettingsFileV7, crc));
         UINT count;
         ok = f_write(&file, &record, sizeof(record), &count) == FR_OK && count == sizeof(record);
         if (f_close(&file) != FR_OK) {
