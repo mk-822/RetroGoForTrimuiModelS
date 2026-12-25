@@ -6,6 +6,7 @@
 #include "model_s_lcd.h"
 #include "model_s_snes.h"
 #include "resume.h"
+#include "rgapps_setup.h"
 #include "rom_menu.h"
 #include "ui_settings.h"
 #include "ui_text.h"
@@ -15,7 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum MenuPage { CLOSED, GAME_MENU, OPTIONS, RESET_CONFIRM };
+enum MenuPage { CLOSED, GAME_MENU, OPTIONS, RESET_CONFIRM, RGAPPS_CONFIRM, RGAPPS_RESULT };
 enum GameItem { CONTINUE, GAME_OPTIONS, RESET_GAME, QUIT };
 enum OptionKind {
     OPT_SCALING,
@@ -28,6 +29,7 @@ enum OptionKind {
     OPT_TIMEOUT_SCOPE,
     OPT_LANGUAGE,
     OPT_SNES_SOUND,
+    OPT_RGAPPS_SETUP,
     OPT_BACK
 };
 enum UiMessage {
@@ -42,6 +44,10 @@ enum UiMessage {
 static const enum OptionKind top_options[] = {
     OPT_BRIGHTNESS, OPT_VOLUME, OPT_THEME, OPT_COLORS,
     OPT_TIMEOUT, OPT_TIMEOUT_SCOPE, OPT_LANGUAGE, OPT_BACK
+};
+static const enum OptionKind top_options_rgapps[] = {
+    OPT_BRIGHTNESS, OPT_VOLUME, OPT_THEME, OPT_COLORS,
+    OPT_TIMEOUT, OPT_TIMEOUT_SCOPE, OPT_LANGUAGE, OPT_RGAPPS_SETUP, OPT_BACK
 };
 static const enum OptionKind game_options[] = {
     OPT_SCALING, OPT_FILTER, OPT_BRIGHTNESS, OPT_VOLUME,
@@ -68,6 +74,8 @@ static uint32_t scene[LCD_WIDTH * LCD_HEIGHT];
 static enum MenuPage page;
 static unsigned cursor;
 static bool game_context, settings_dirty, snes_sound_dirty, saving_in_menu;
+static bool rgapps_ready, rgapps_result_ok;
+static char rgapps_result_msg[96];
 static enum UiMessage message;
 
 static bool has_snes_sound_option(void)
@@ -78,6 +86,10 @@ static bool has_snes_sound_option(void)
 static const enum OptionKind *active_options(unsigned *count)
 {
     if (!game_context) {
+        if (rgapps_ready) {
+            *count = (unsigned)(sizeof(top_options_rgapps) / sizeof(top_options_rgapps[0]));
+            return top_options_rgapps;
+        }
         *count = (unsigned)(sizeof(top_options) / sizeof(top_options[0]));
         return top_options;
     }
@@ -117,6 +129,7 @@ static const char *option_label(enum OptionKind kind)
         case OPT_TIMEOUT_SCOPE: return ja ? "タイムアウト範囲" : "Timeout scope";
         case OPT_LANGUAGE: return ja ? "言語" : "Language";
         case OPT_SNES_SOUND: return ja ? "SNES音源" : "SNES Sound";
+        case OPT_RGAPPS_SETUP: return ja ? "RGApps セットアップ" : "Setup RGApps";
         case OPT_BACK: return ja ? "戻る" : "Back";
         default: return "";
     }
@@ -154,6 +167,8 @@ static const char *option_value(enum OptionKind kind, char *buffer, size_t size)
             unsigned v = model_s_snes_sound_mode();
             return (ja ? snes_sound_names_ja : snes_sound_names_en)[v < SNES_SOUND_COUNT ? v : 0u];
         }
+        case OPT_RGAPPS_SETUP:
+            return ja ? "実行 >" : "Run >";
         default: return "";
     }
     return buffer;
@@ -203,17 +218,39 @@ static void draw(void)
         }
     } else if (page == RESET_CONFIRM) {
         title = ja ? "ゲームを再起動しますか？" : "RESTART GAME?";
+    } else if (page == RGAPPS_CONFIRM) {
+        title = ja ? "RGApps セットアップ" : "SETUP RGAPPS?";
+    } else if (page == RGAPPS_RESULT) {
+        title = rgapps_result_ok
+            ? (ja ? "セットアップ完了" : "SETUP COMPLETE")
+            : (ja ? "セットアップ失敗" : "SETUP FAILED");
     }
 
     static const char *const game_items_en[] = {"Continue", "Options", "Reset", "Quit"};
     static const char *const game_items_ja[] = {"続ける", "オプション", "リセット", "終了"};
     static const char *const reset_items_en[] = {"Cancel", "Restart"};
     static const char *const reset_items_ja[] = {"キャンセル", "再起動"};
+    static const char *const rgapps_items_en[] = {"Cancel", "Start setup"};
+    static const char *const rgapps_items_ja[] = {"キャンセル", "開始する"};
 
-    unsigned rows = page == OPTIONS ? option_row_count() : page == RESET_CONFIRM ? 2 : 4;
-    unsigned w = 224;
+    const char *subtext = NULL;
+    if (page == RGAPPS_CONFIRM) {
+        subtext = ja ? "展開後にルート直下の元ファイルを削除します"
+                     : "Extracts files & deletes root setup files";
+    } else if (page == RGAPPS_RESULT) {
+        subtext = rgapps_result_ok
+            ? (ja ? "元ファイルを削除しました" : "Ready! Root setup files removed.")
+            : rgapps_result_msg;
+    }
+
+    unsigned rows = page == OPTIONS ? option_row_count()
+                  : page == RESET_CONFIRM || page == RGAPPS_CONFIRM ? 2
+                  : page == RGAPPS_RESULT ? 1
+                  : 4;
+    unsigned extra_h = subtext ? 18 : 0;
+    unsigned w = subtext ? 268 : 224;
     unsigned x = (LCD_WIDTH - w) / 2;
-    unsigned h = 44 + 16 * rows;
+    unsigned h = 44 + extra_h + 16 * rows;
     unsigned y = (LCD_HEIGHT - h) / 2;
     screen_rect(pixels, x + 4, y + 3, w, h, 0x090d13);
     screen_rect(pixels, x, y, w, h, ui_theme.dialog_border);
@@ -223,8 +260,11 @@ static void draw(void)
         battery_draw(pixels, x + w - 37, y + 5);
     }
     screen_rect(pixels, x + 8, y + 20, w - 16, 1, ui_theme.dialog_border);
+    if (subtext) {
+        ui_text(pixels, x + 10, y + 25, w - 20, subtext, 1, ui_theme.accent);
+    }
     for (unsigned i = 0; i < rows; ++i) {
-        unsigned row = y + 24 + 16 * i;
+        unsigned row = y + 24 + extra_h + 16 * i;
         uint32_t fg = ui_theme.dialog_fg;
         if (i == cursor) {
             uint32_t bg = ui_theme.selected_bg;
@@ -238,7 +278,11 @@ static void draw(void)
             ? option_label(option_kind_at(i))
             : page == RESET_CONFIRM
                 ? (ja ? reset_items_ja : reset_items_en)[i]
-                : (ja ? game_items_ja : game_items_en)[i];
+                : page == RGAPPS_CONFIRM
+                    ? (ja ? rgapps_items_ja : rgapps_items_en)[i]
+                    : page == RGAPPS_RESULT
+                        ? "OK"
+                        : (ja ? game_items_ja : game_items_en)[i];
         ui_text(pixels, x + 14, row + 2, w - 28, label, 1, fg);
         if (page == OPTIONS) {
             char buffer[32];
@@ -251,8 +295,10 @@ static void draw(void)
         }
     }
     const char *footer = page == OPTIONS
-        ? (ja ? "左右 変更  B 戻る" : "Left/Right Change  B Back")
-        : (ja ? "A 決定  B 戻る" : "A Select  B Back");
+        ? (ja ? "左右 変更  A 決定  B 戻る" : "Left/Right Change  A Select  B Back")
+        : page == RGAPPS_RESULT
+            ? (ja ? "A / B 戻る" : "A / B Back")
+            : (ja ? "A 決定  B 戻る" : "A Select  B Back");
     ui_text(pixels, x + 10, y + h - 15, w - 20, footer, 1, ui_theme.dialog_fg);
     const char *msg = message_text(message);
     if (msg) {
@@ -271,6 +317,7 @@ static void open_options(void)
     resume_drain();
     page = OPTIONS;
     cursor = 0;
+    rgapps_ready = !game_context && rgapps_setup_available();
     ui_theme_scan();
 }
 
@@ -339,6 +386,13 @@ static bool back(void)
             message = MSG_SETTINGS_SAVE_ERR;
             return false;
         }
+    }
+    if (page == RGAPPS_CONFIRM || page == RGAPPS_RESULT) {
+        page = OPTIONS;
+        if (cursor >= option_row_count()) {
+            cursor = option_row_count() - 1u;
+        }
+        return true;
     }
     if (page == RESET_CONFIRM || (page == OPTIONS && game_context)) {
         cursor = page == RESET_CONFIRM ? RESET_GAME : GAME_OPTIONS;
@@ -438,7 +492,10 @@ void ui_menu_press(uint16_t pressed)
     if (!saving_in_menu && message != MSG_NONE && message != MSG_OK) {
         message = MSG_NONE;
     }
-    unsigned count = page == OPTIONS ? option_row_count() : page == RESET_CONFIRM ? 2 : 4;
+    unsigned count = page == OPTIONS ? option_row_count()
+                   : page == RESET_CONFIRM || page == RGAPPS_CONFIRM ? 2
+                   : page == RGAPPS_RESULT ? 1
+                   : 4;
     if (pressed & ((1u << BUTTON_MENU) | (1u << BUTTON_B))) {
         back();
     } else if (pressed & (1u << BUTTON_UP)) {
@@ -450,10 +507,18 @@ void ui_menu_press(uint16_t pressed)
     } else if (pressed & ((1u << BUTTON_A) | (1u << BUTTON_START))) {
         if (page == GAME_MENU) {
             select_game_item();
+        } else if (page == OPTIONS && option_kind_at(cursor) == OPT_RGAPPS_SETUP) {
+            page = RGAPPS_CONFIRM;
+            cursor = 0;
         } else if (page == OPTIONS && option_kind_at(cursor) != OPT_BACK) {
             change_option(1, true);
         } else if (page == RESET_CONFIRM && cursor == 1) {
             close_menu(!resume_restart_current());
+        } else if (page == RGAPPS_CONFIRM && cursor == 1) {
+            rgapps_result_ok = rgapps_setup_run(rgapps_result_msg, sizeof(rgapps_result_msg));
+            rgapps_ready = rgapps_setup_available();
+            page = RGAPPS_RESULT;
+            cursor = 0;
         } else {
             back();
         }

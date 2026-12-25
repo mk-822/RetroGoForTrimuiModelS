@@ -34,7 +34,7 @@ SRC_C += ui_menu.c ui_settings.c ui_theme.c ui_text.c
 PCE_DIR = pce-go
 PCE_CORE = $(addprefix $(PCE_DIR)/,pce-go.c pce.c gfx.c psg.c h6280.c)
 SRC_C += model_s_pce.c battery.c $(PCE_CORE)
-SRC_C += linux_boot.c usb_file.c sd_expand.c
+SRC_C += linux_boot.c rgapps_setup.c usb_file.c sd_expand.c
 SRC_C += $(RETRO_LIBS)/cJSON/cJSON.c $(RETRO_LIBS)/lodepng/lodepng.c
 SRC_C += lib/emu2149/emu2149.c
 NES_CORE := $(filter-out $(NOFRENDO)/nes/state.c,$(patsubst $(TOP)/%,%,$(wildcard $(TOP)/$(NOFRENDO)/*.c $(TOP)/$(NOFRENDO)/nes/*.c $(TOP)/$(NOFRENDO)/mappers/*.c)))
@@ -67,7 +67,7 @@ $(BUILD)/obj/%.o: %.cc
 $(OBJ): Makefile
 $(BUILD)/obj/jfdot12x10_asm.o: jfdot12x10.bin
 $(BUILD)/obj/main.o $(BUILD)/obj/model_s_sd.o $(BUILD)/obj/storage_test.o $(BUILD)/obj/rom_files.o $(BUILD)/obj/rom_menu.o $(BUILD)/obj/resume.o \
-$(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/linux_boot.o $(BUILD)/obj/usb_file.o $(BUILD)/obj/sd_expand.o \
+$(BUILD)/obj/ui_theme.o $(BUILD)/obj/ui_settings.o $(BUILD)/obj/linux_boot.o $(BUILD)/obj/rgapps_setup.o $(BUILD)/obj/usb_file.o $(BUILD)/obj/sd_expand.o \
 $(BUILD)/obj/music_decoder.o $(BUILD)/obj/music_nsf.o $(BUILD)/obj/music_psf.o $(BUILD)/obj/music_player.o \
 $(BUILD)/obj/lib/fatfs/source/ff.o $(BUILD)/obj/lib/fatfs/source/ffunicode.o: CFLAGS += -include ffconf.h
 $(BUILD)/obj/music_decoder.o: CFLAGS += -I$(TOP)/$(GPGX)/core/sound/minimp3 -I$(TOP)/lib/dr_libs -O3 -Wno-error -Wno-float-equal -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-cast-align -Wno-shadow -Wno-strict-prototypes -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef -Wno-type-limits
@@ -83,6 +83,7 @@ PSF_FLAGS := -Isexypsf -Isexypsf/spu -I$(TOP)/$(RETRO_LIBS)/miniz -include ffcon
              -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef -Wno-pointer-sign -Wno-implicit-fallthrough -Wno-int-conversion -Wno-incompatible-pointer-types
 $(addprefix $(BUILD)/obj/,$(PSF_CORE:.c=.o)) $(BUILD)/obj/music_psf.o: CFLAGS += $(PSF_FLAGS)
 $(BUILD)/obj/$(RETRO_LIBS)/miniz/miniz.o: CFLAGS += -DMINIZ_NO_STDIO -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_TIME -DMINIZ_NO_DEFLATE_APIS -DMINIZ_USE_UNALIGNED_LOADS_AND_STORES=0 -DMINIZ_LITTLE_ENDIAN=1 -O2 -Wno-error -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-cast-align -Wno-shadow -Wno-strict-prototypes -Wno-missing-prototypes -Wno-old-style-definition -Wno-undef
+$(BUILD)/obj/rgapps_setup.o: CFLAGS += -I$(TOP)/$(RETRO_LIBS)/miniz -DMINIZ_NO_STDIO -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_TIME -DMINIZ_NO_DEFLATE_APIS -DMINIZ_USE_UNALIGNED_LOADS_AND_STORES=0 -DMINIZ_LITTLE_ENDIAN=1 -O2
 $(BUILD)/obj/music_player.o: CFLAGS += -O2
 $(BUILD)/obj/model_s_usb_audio.o: CFLAGS += -O2
 $(addprefix $(BUILD)/obj/,$(NES_CORE:.c=.o)): CFLAGS += -I$(TOP)/$(NOFRENDO) -DRETRO_GO -O3 -fwrapv -Wno-error -Wno-format

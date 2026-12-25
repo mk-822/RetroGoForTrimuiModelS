@@ -39,6 +39,8 @@ A fast, bare-metal Retro-Go firmware and music player for the **TRIMUI MODEL S**
 | Game Gear / Master System | `.gg`, `.sms` | `Genesis-Plus-GX` | YM2413 FM audio, `.srm` saves |
 | PC Engine / TurboGrafx-16 | `.pce` | PCE-GO | HuCard only |
 | Music Player | `.mp3`, `.flac`, `.spc`, `.nsf` / `.m3u`, `.psf` / `.minipsf` | Built-in | Auto USB-C DAC switching, 18-band FFT visualizer + peak hold, silence auto-skip, screen-off mode |
+| PlayStation *(Optional)* | `.cue`, `.iso`, `.pbp`, `.bin`, `.img` | `PCSX ReARMed` | Launches via `RGApps` mini-Linux runtime (see [Optional RGApps Setup](#optional-rgapps-setup-playstation--easyrpg)) |
+| EasyRPG *(Optional)* | `<game>/RPG_RT.ldb` | `EasyRPG Player` | RPG Maker 2000/2003 via `RGApps` mini-Linux runtime; shared RTP in `/Roms/easyrpg/rtp/` |
 
 ### Installation & Updating
 
@@ -50,6 +52,24 @@ A fast, bare-metal Retro-Go firmware and music player for the **TRIMUI MODEL S**
 
 #### Updating
 Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases)** and overwrite `/RETROGO.BIN` on the root of your microSD card. Your ROMs, saves, and settings are preserved.
+
+<a id="optional-rgapps-setup-playstation--easyrpg"></a>
+
+#### Optional RGApps Setup (PlayStation & EasyRPG)
+PlayStation and EasyRPG run via an optional mini-Linux runtime (`RGApps`). Because stock firmware files cannot be redistributed, Retro-Go sets up `RGApps` **directly on your TRIMUI MODEL S** — no PC build tools or Docker required.
+
+> **Note:** Bare-metal Retro-Go features (auto-resume, background save states, and the Retro-Go in-game `MENU`) do not apply while running Linux apps. Exiting an app returns to the same entry in the launcher.
+
+1. Make sure your microSD card has at least **200 MB of free space**, and place the following **3 files** in the **root (`/`)**:
+   - Official TRIMUI MODEL S factory recovery image `V0.108` (e.g. `trimui_modelS_dark_V0.108.img`)
+   - `MinUI-20210806-0.zip` from [MinUI-Legacy-Trimui-Model-S v1.7.6](https://github.com/shauninman/MinUI-Legacy-Trimui-Model-S/releases/tag/v1.7.6)
+   - `rgapps-base.zip` from **[Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases)**
+2. Boot into the Retro-Go TopMenu, press `MENU` → **`Setup RGApps`** → **`Start setup`**.
+   *(The `Setup RGApps` option appears automatically only when all 3 files are present in `/`.)*
+3. Wait until extraction and verification finish *(do not power off)*. Once complete, the **3 setup files in `/` are deleted automatically**.
+4. Copy your games and optional data:
+   - **PlayStation**: discs into `/Roms/psx/` (or `/Roms/ps/`), optional BIOS into `/RGApps/psx/bios/`
+   - **EasyRPG**: each game folder (containing `RPG_RT.ldb`) into `/Roms/easyrpg/<game>/`, shared RTP into `/Roms/easyrpg/rtp/`
 
 ### SD Card Layout
 
@@ -70,6 +90,8 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
     ├── gg/                     # .gg
     ├── sms/                    # .sms
     ├── pce/                    # .pce
+    ├── psx/  (or ps/)          # Optional (RGApps): .cue, .iso, .pbp, .bin, .img
+    ├── easyrpg/                # Optional (RGApps): <game>/RPG_RT.ldb, rtp/
     └── music/                  # .mp3, .flac, .spc, .nsf/.m3u, .psf/.minipsf (subfolders supported)
 ```
 
@@ -113,6 +135,8 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
 | ゲームギア / マスターシステム | `.gg`, `.sms` | `Genesis-Plus-GX` | YM2413 FM 音源、`.srm` セーブ対応 |
 | PC エンジン | `.pce` | PCE-GO | HuCard のみ対応 |
 | 音楽プレイヤー | `.mp3`, `.flac`, `.spc`, `.nsf` / `.m3u`, `.psf` / `.minipsf` | 内蔵 | USB-C DAC 自動切替、18 バンド FFT + ピークホールド、無音検出次曲、画面消灯モード |
+| PlayStation *(任意)* | `.cue`, `.iso`, `.pbp`, `.bin`, `.img` | `PCSX ReARMed` | `RGApps` ミニ Linux 経由で起動（[RGApps セットアップ](#optional-rgapps-setup-ja)参照） |
+| EasyRPG *(任意)* | `<ゲーム>/RPG_RT.ldb` | `EasyRPG Player` | RPG ツクール 2000/2003（`RGApps` 経由）。共通 RTP は `/Roms/easyrpg/rtp/` |
 
 ### インストール・アップデート
 
@@ -124,6 +148,24 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
 
 #### アップデート
 **[Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases)** から最新の `RETROGO.BIN` をダウンロードし、microSD 直下の `RETROGO.BIN` を上書きするだけです（ROM・セーブデータ・設定はそのまま維持されます）。
+
+<a id="optional-rgapps-setup-ja"></a>
+
+#### オプション: RGApps セットアップ（PlayStation / EasyRPG）
+PlayStation と EasyRPG は、任意のミニ Linux 実行環境（`RGApps`）経由で起動します。純正ファームウェア由来のファイルは再配布できないため、必要なファイルを microSD に置いて **TRIMUI MODEL S 実機上で自動セットアップ** します（PC 上の Docker やビルド環境は不要です）。
+
+> **注意:** Linux アプリ実行中は、Retro-Go のオートレジューム・バックグラウンドステート保存・ゲーム内 `MENU` は適用されません。アプリを終了するとランチャーの元の選択位置へ戻ります。
+
+1. microSD カードに **200 MB 以上の空き容量** があることを確認し、以下の **3 ファイル** を **ルート直下 (`/`)** にコピーします：
+   - TRIMUI MODEL S 公式リカバリイメージ `V0.108`（例: `trimui_modelS_dark_V0.108.img`）
+   - [MinUI-Legacy-Trimui-Model-S v1.7.6](https://github.com/shauninman/MinUI-Legacy-Trimui-Model-S/releases/tag/v1.7.6) の `MinUI-20210806-0.zip`
+   - **[Releases](https://github.com/mk-822/RetroGoForTrimuiModelS/releases)** の `rgapps-base.zip`
+2. TRIMUI MODEL S で Retro-Go の TopMenu を開き、`MENU` → **`RGApps セットアップ`**（英語: `Setup RGApps`）→ **`開始する`** を選択します。
+   *（ルート直下に 3 ファイルが揃っているときだけメニュー項目が表示されます。）*
+3. 抽出と検証が完了するまで待ちます（*完了まで電源を切らないでください*）。正常完了すると、ルート直下に置いた **3 つの元ファイルは自動的に削除** されます。
+4. ゲームや任意データを配置して起動します：
+   - **PlayStation**: `/Roms/psx/`（または `/Roms/ps/`）にディスクイメージ、任意の BIOS は `/RGApps/psx/bios/`
+   - **EasyRPG**: `/Roms/easyrpg/<ゲーム名>/`（`RPG_RT.ldb` を含むフォルダ）、共通 RTP は `/Roms/easyrpg/rtp/`
 
 ### microSD フォルダ構成
 
@@ -144,6 +186,8 @@ Download the latest `RETROGO.BIN` from **[Releases](https://github.com/mk-822/Re
     ├── gg/                     # .gg
     ├── sms/                    # .sms
     ├── pce/                    # .pce
+    ├── psx/  (または ps/)      # 任意 (RGApps): .cue, .iso, .pbp, .bin, .img
+    ├── easyrpg/                # 任意 (RGApps): <ゲーム>/RPG_RT.ldb、rtp/
     └── music/                  # .mp3, .flac, .spc, .nsf/.m3u, .psf/.minipsf（サブフォルダ対応）
 ```
 
@@ -175,6 +219,10 @@ Requires Ubuntu / WSL with `git`, `make`, `gcc`, `python3`, `liblz4-1`, `gcc-arm
 # Build microSD boot binary (RETROGO.BIN) and flashable image (retro-go-model-s.img.zip)
 sh ./build-sd-boot.sh
 # Output: build/sd-boot/RETROGO.BIN, build/sd-boot/retro-go-model-s.img.zip
+
+# Package open-source RGApps base archive (after building linux-apps/)
+sh ./linux-apps/pack-base.sh
+# Output: build/sd-boot/rgapps-base.zip
 ```
 
 </details>
