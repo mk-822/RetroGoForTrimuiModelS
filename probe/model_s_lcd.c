@@ -110,11 +110,26 @@ static void backlight_on(void)
     gpio_function(BACKLIGHT, PIN_PWM);
 }
 
-void lcd_set_brightness(unsigned level)
+void lcd_set_brightness(unsigned pct)
 {
     if (!lcd_ready) return; // Applied by backlight_on after the panel wakes.
-    // 24 MHz oscillator / 480 = 50 kHz, up to the original 50% duty.
-    MMIO32(PWM + 0x08) = (479u << 16) | (48u * level);
+    // 24 MHz oscillator / 480 = 50 kHz.
+    // 5%..100% in 5% steps (20 entries), starting at 120/480 (25% duty) safely above the
+    // MODEL S backlight driver cutoff and rising smoothly with a perceptual curve to 256/480.
+    static const uint16_t duty_tbl[20] = {
+        120, 124, 129, 134, 139,
+        145, 151, 158, 165, 172,
+        180, 188, 196, 205, 214,
+        223, 232, 240, 248, 256
+    };
+    if (pct < 5u) pct = 5u;
+    if (pct > 100u) pct = 100u;
+    unsigned idx = (pct - 5u) / 5u;
+    unsigned rem = (pct - 5u) % 5u;
+    unsigned duty = (idx >= 19u)
+        ? duty_tbl[19]
+        : (duty_tbl[idx] + ((duty_tbl[idx + 1u] - duty_tbl[idx]) * rem) / 5u);
+    MMIO32(PWM + 0x08) = (479u << 16) | duty;
 }
 
 void lcd_set_backlight(bool on)

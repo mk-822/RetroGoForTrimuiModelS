@@ -57,8 +57,8 @@ static const char *option_value(unsigned row, char *buffer, size_t size)
         case SCALING: return scaling_names[ui_settings_scaling()];
         case FILTER: return filter_names[ui_settings_filter() < FILTER_COUNT ? ui_settings_filter() : 0u];
         case THEME: return ui_settings.theme;
-        case BRIGHTNESS: snprintf(buffer, size, "%u/%u", ui_settings.brightness, UI_BRIGHTNESS_MAX); break;
-        case VOLUME: snprintf(buffer, size, "%u/%u", ui_settings.volume, UI_VOLUME_MAX); break;
+        case BRIGHTNESS: snprintf(buffer, size, "%u%%", ui_settings.brightness); break;
+        case VOLUME: snprintf(buffer, size, "%u%%", ui_settings.volume); break;
         case COLORS: snprintf(buffer, size, "%u/4", ui_settings.variant); break;
         case SNES_SOUND_OR_BACK: {
             static const char *const snes_sound_names[] = {"Fast 16k", "Accurate 16k", "Accurate 32k"};
@@ -232,13 +232,31 @@ static unsigned cycle(unsigned value, unsigned count, int direction)
     return (value + count + direction) % count;
 }
 
-static void change_option(int direction)
+static uint8_t step_pct(uint8_t value, int direction, uint8_t min_v, uint8_t max_v, bool wrap)
+{
+    int next = (int)value + direction * (int)UI_STEP_PCT;
+    if (next < (int)min_v) {
+        return wrap ? max_v : min_v;
+    }
+    if (next > (int)max_v) {
+        return wrap ? min_v : max_v;
+    }
+    return (uint8_t)next;
+}
+
+static void change_option(int direction, bool wrap_pct)
 {
     switch (cursor) {
         case SCALING: ui_settings_set_scaling(cycle(ui_settings_scaling(), SCALE_COUNT, direction)); break;
         case FILTER: ui_settings_set_filter(cycle(ui_settings_filter(), FILTER_COUNT, direction)); break;
-        case BRIGHTNESS: ui_settings.brightness = cycle(ui_settings.brightness - 1, UI_BRIGHTNESS_MAX, direction) + 1; break;
-        case VOLUME: ui_settings.volume = cycle(ui_settings.volume, UI_VOLUME_MAX + 1, direction); break;
+        case BRIGHTNESS:
+            ui_settings.brightness = step_pct(ui_settings.brightness, direction,
+                                              UI_BRIGHTNESS_MIN, UI_BRIGHTNESS_MAX, wrap_pct);
+            break;
+        case VOLUME:
+            ui_settings.volume = step_pct(ui_settings.volume, direction,
+                                          0, UI_VOLUME_MAX, wrap_pct);
+            break;
         case THEME: ui_theme_choose(direction); break;
         case COLORS: ui_settings.variant = cycle(ui_settings.variant - 1, 4, direction) + 1; break;
         case SNES_SOUND_OR_BACK:
@@ -288,12 +306,12 @@ void ui_menu_press(uint16_t pressed)
     } else if (pressed & (1u << BUTTON_DOWN)) {
         cursor = cycle(cursor, count, 1);
     } else if (page == OPTIONS && (pressed & ((1u << BUTTON_LEFT) | (1u << BUTTON_RIGHT)))) {
-        change_option(pressed & (1u << BUTTON_LEFT) ? -1 : 1);
+        change_option(pressed & (1u << BUTTON_LEFT) ? -1 : 1, false);
     } else if (pressed & ((1u << BUTTON_A) | (1u << BUTTON_START))) {
         if (page == GAME_MENU) {
             select_game_item();
         } else if (page == OPTIONS && cursor != option_back_row()) {
-            change_option(1);
+            change_option(1, true);
         } else if (page == RESET_CONFIRM && cursor == 1) {
             close_menu(!resume_restart_current());
         } else {

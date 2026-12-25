@@ -23,7 +23,7 @@ static bool music_active;
 static bool music_use_usb;
 static volatile bool pcm_paused;
 static volatile bool music_paused;
-static unsigned speaker_volume = 8;
+static unsigned speaker_volume = 60;
 static volatile unsigned music_usb_vol_pct = 40;
 static volatile unsigned music_spk_vol_pct = 75;
 static int16_t queue[PCM_QUEUE];
@@ -231,9 +231,23 @@ void speaker_pcm_pause(bool paused)
     pcm_paused = paused;
 }
 
+static inline int32_t speaker_gain_q15_for_pct(unsigned pct)
+{
+    static const uint16_t spk_q15[21] = {
+           0,  400,  820, 1300, 1900, 2650, 3550, 4650, 5950, 7500,
+        9300,11350,13650,16200,19000,22050,25350,28900,30800,32000,
+       32768
+    };
+    if (pct > 100u) pct = 100u;
+    unsigned idx = pct / 5u;
+    unsigned rem = pct % 5u;
+    if (idx >= 20u) return (int32_t)spk_q15[20];
+    return (int32_t)(spk_q15[idx] + ((spk_q15[idx + 1u] - spk_q15[idx]) * rem) / 5u);
+}
+
 void speaker_set_volume(unsigned volume)
 {
-    speaker_volume = volume <= 8 ? volume : 8;
+    speaker_volume = volume <= 100u ? volume : 100u;
 }
 
 void speaker_pcm_submit(const int16_t *samples, unsigned count)
@@ -243,8 +257,9 @@ void speaker_pcm_submit(const int16_t *samples, unsigned count)
     if (count > free_slots) {
         count = free_slots;
     }
+    int32_t gain = speaker_gain_q15_for_pct(speaker_volume);
     for (unsigned i = 0; i < count; ++i) {
-        queue[write++ & (PCM_QUEUE - 1)] = (int16_t)(((int32_t)samples[i] * (int32_t)speaker_volume) >> 3);
+        queue[write++ & (PCM_QUEUE - 1)] = (int16_t)(((int32_t)samples[i] * gain) >> 15);
     }
     __asm__ volatile ("" ::: "memory");
     queue_write = write;
@@ -257,6 +272,9 @@ uint32_t speaker_pcm_underruns(void)
 
 static inline int32_t music_gain_q15(bool usb)
 {
+    if (!usb) {
+        return speaker_gain_q15_for_pct(music_spk_vol_pct);
+    }
     // 0%..100% in 5% steps (21 entries).
     // USB DAC 100% = 3584/32768 (~28/256, matching previous 3/8 max) with perceptual taper.
     static const uint16_t usb_q15[21] = {
@@ -264,18 +282,12 @@ static inline int32_t music_gain_q15(bool usb)
          855, 1035, 1235, 1460, 1710, 1985, 2285, 2610, 2960, 3335,
         3584
     };
-    static const uint16_t spk_q15[21] = {
-           0,  400,  820, 1300, 1900, 2650, 3550, 4650, 5950, 7500,
-        9300,11350,13650,16200,19000,22050,25350,28900,30800,32000,
-       32768
-    };
-    unsigned pct = usb ? music_usb_vol_pct : music_spk_vol_pct;
+    unsigned pct = music_usb_vol_pct;
     if (pct > 100u) pct = 100u;
     unsigned idx = pct / 5u;
     unsigned rem = pct % 5u;
-    const uint16_t *tbl = usb ? usb_q15 : spk_q15;
-    if (idx >= 20u) return (int32_t)tbl[20];
-    return (int32_t)(tbl[idx] + ((tbl[idx + 1u] - tbl[idx]) * rem) / 5u);
+    if (idx >= 20u) return (int32_t)usb_q15[20];
+    return (int32_t)(usb_q15[idx] + ((usb_q15[idx + 1u] - usb_q15[idx]) * rem) / 5u);
 }
 
 void music_audio_set_volume_pct(unsigned usb_pct, unsigned spk_pct)
